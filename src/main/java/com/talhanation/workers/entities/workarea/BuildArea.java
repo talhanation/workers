@@ -76,8 +76,22 @@ public class BuildArea extends AbstractWorkAreaEntity {
     /** Server-side: set by the Governor, the claim this building belongs to (null = built by a player). */
     @Nullable
     public UUID governorClaim;
+    /** Server-side: blocks above the structure the clearing takes away, also what does not block (crops). 0 = only the foundation cut. */
+    public int clearHeight;
+    /**
+     * Taking a building away (Governor, ordered by the player): the blocks of the building, broken top-down in the
+     * clearing; the ground around them stays as it is. Null: no demolition.
+     */
+    @Nullable
+    private long[] demolishTargets;
     /** stackToPlace is not saved: a paid build is continued once after loading, without charging again. */
-    private boolean restorePaidBuild;
+    /** After loading: the block list is not saved, a paid or a Governor build is started again (see {@link #tick}). */
+    private boolean restoreBuild;
+    /**
+     * Server-side: Build was started. Also true when nothing is left to place (all blocks already right, or placed
+     * before a reload): the builder still has to come, clear and finish it, else it would stay open forever.
+     */
+    private boolean started;
     public Stack<BlockPos> stackToBreak = new Stack<>();
     public Stack<BlockPos> stackToFree = new Stack<>();
     public Stack<BuildBlock> stackToPlace = new Stack<>();
@@ -112,11 +126,15 @@ public class BuildArea extends AbstractWorkAreaEntity {
         this.setAlwaysShowProjection(tag.getBoolean("alwaysShowProjection"));
         this.setCurrencyPrice(tag.getInt("currencyPrice"));
         this.paidWithCurrency = tag.getBoolean("paidWithCurrency");
-        this.restorePaidBuild = this.paidWithCurrency;
         // on by default, also for areas saved before the setting existed
         this.setFoundation(!tag.contains("foundation") || tag.getBoolean("foundation"));
         this.spawnWorkAreas = !tag.contains("spawnWorkAreas") || tag.getBoolean("spawnWorkAreas");
         this.governorClaim = tag.hasUUID("governorClaim") ? tag.getUUID("governorClaim") : null;
+        this.clearHeight = tag.getInt("clearHeight");
+        this.demolishTargets = tag.contains("demolishTargets") ? tag.getLongArray("demolishTargets") : null;
+        this.fillWater = tag.getBoolean("fillWater");
+        // a Governor build was always started: without it the builder would skip it until someone presses Build
+        this.restoreBuild = this.paidWithCurrency || this.governorClaim != null;
         this.setFillItem(tag.contains("fillItem") ? ItemStack.of(tag.getCompound("fillItem")) : ItemStack.EMPTY);
     }
     @Override
@@ -130,6 +148,9 @@ public class BuildArea extends AbstractWorkAreaEntity {
         tag.putBoolean("foundation", this.getFoundation());
         tag.putBoolean("spawnWorkAreas", this.spawnWorkAreas);
         if (this.governorClaim != null) tag.putUUID("governorClaim", this.governorClaim);
+        if (this.clearHeight > 0) tag.putInt("clearHeight", this.clearHeight);
+        if (this.fillWater) tag.putBoolean("fillWater", true);
+        if (this.demolishTargets != null) tag.putLongArray("demolishTargets", this.demolishTargets);
         if (!this.getFillItem().isEmpty()) tag.put("fillItem", this.getFillItem().save(new CompoundTag()));
     }
 
@@ -147,6 +168,56 @@ public class BuildArea extends AbstractWorkAreaEntity {
 
     public void setPaidWithCurrency(boolean paid) {
         this.paidWithCurrency = paid;
+    }
+
+    /** After loading the block list is not there yet (it is built again after a second): a builder must wait. */
+    public boolean isRestoring() {
+        return this.restoreBuild;
+    }
+
+    /**
+     * Before the build counts as finished: are blocks of the template still missing in the world (air or water
+     * where the template has a block)? Then the block list is made again (the cleared area stays cleared) and
+     * true is returned, the builder goes on. Only missing blocks count: a block whose state the world changed
+     * (a fence that connected, grass that got snowy) is placed and does not hold the build open.
+     */
+    public boolean restartIfUnfinished() {
+        if (this.getCommandSenderWorld().isClientSide()) return false;
+        CompoundTag tag = getStructureNBT();
+        if (tag == null || !tag.contains("blocks", Tag.TAG_LIST)) return false;
+        Level level = this.getCommandSenderWorld();
+        int width = tag.getInt("width");
+        Direction scanFacing = Direction.byName(tag.getString("facing"));
+        if (scanFacing == null) scanFacing = Direction.SOUTH;
+        BlockPos origin = this.getOriginPos();
+        Direction facing = this.getFacing();
+        Direction right = facing.getClockWise();
+        int missing = 0;
+        for (Tag t : tag.getList("blocks", Tag.TAG_COMPOUND)) {
+            CompoundTag blockTag = (CompoundTag) t;
+            BlockState state = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), blockTag.getCompound("state"));
+            if (state.isAir() || isLiquid(state)) continue;
+            BlockPos worldPos = origin
+                    .relative(facing, blockTag.getInt("z"))
+                    .relative(right, width - 1 - blockTag.getInt("x"))
+                    .above(blockTag.getInt("y"));
+            if (!level.isLoaded(worldPos)) continue;
+            BlockState levelState = level.getBlockState(worldPos);
+            if (levelState.isAir() || isLiquid(levelState)) missing++;
+        }
+        if (missing == 0) return false;
+        boolean freeDone = this.freeAreaDone;
+        this.setStartBuild(false);
+        this.freeAreaDone = freeDone;
+        return !stackToPlace.isEmpty() || !stackToPlaceMultiBlock.isEmpty();
+    }
+
+    /** The blocks of a building to take away (see {@link #scanFreeArea}). */
+    public void setDemolishTargets(Collection<BlockPos> targets) {
+        long[] packed = new long[targets.size()];
+        int i = 0;
+        for (BlockPos pos : targets) packed[i++] = pos.asLong();
+        this.demolishTargets = packed;
     }
 
     public boolean getFreeAreaDone() {
@@ -173,8 +244,8 @@ public class BuildArea extends AbstractWorkAreaEntity {
         super.tick();
         if(!this.getCommandSenderWorld().isClientSide() && this.tickCount % BUILDER_CHECK_INTERVAL == 0) this.checkBuilder();
         if(isDone()) this.remove(RemovalReason.DISCARDED);
-        else if(restorePaidBuild && !this.getCommandSenderWorld().isClientSide() && this.tickCount > 20){
-            restorePaidBuild = false;
+        else if(restoreBuild && !this.getCommandSenderWorld().isClientSide() && this.tickCount > 20){
+            restoreBuild = false;
             //keep freeAreaDone, otherwise the builder would clear the half built house again
             boolean freeDone = this.freeAreaDone;
             this.setStartBuild(false);
@@ -196,6 +267,7 @@ public class BuildArea extends AbstractWorkAreaEntity {
         this.remainingMaterials = null;
         this.remainingFinishedItems = null;
         this.freeAreaDone = false;
+        this.started = !isCreative;
 
         CompoundTag tag = getStructureNBT();
         if (tag == null || !tag.contains("blocks", Tag.TAG_LIST)) return;
@@ -248,10 +320,11 @@ public class BuildArea extends AbstractWorkAreaEntity {
         // status: a builder can start now (Place in creative is already done)
         this.entityData.set(BLOCKS_TOTAL, stackToPlace.size() + stackToPlaceMultiBlock.size());
         this.updateProgress();
-        if (isCreative || (stackToPlace.isEmpty() && stackToPlaceMultiBlock.isEmpty())) {
+        if (isCreative) {
             this.setBuildStatus(BuildStatus.NONE);
         }
         else {
+            // also with nothing to place: the builder clears it and finishes it
             if (!this.getBuildStatus().isWorking()) this.setBuildStatus(BuildStatus.WAITING_FOR_BUILDER);
             if (!this.getCommandSenderWorld().isClientSide()) MinecraftForge.EVENT_BUS.post(new BuildEvent.Started(this));
         }
@@ -374,15 +447,37 @@ public class BuildArea extends AbstractWorkAreaEntity {
             // the cut of the foundation, it also reaches above the area (hills)
             found.addAll(Foundation.computeCut(level, collectStructureStates(), WorkersServerConfig.FoundationMaxCutHeight.get()));
         }
+        // a clearing (village field, hay pile): everything up to the clear height goes
+        if (this.clearHeight > 0) {
+            for (BlockPos pos : Foundation.computeClear(level, collectStructureStates(), this.clearHeight)) {
+                if (!found.contains(pos)) found.add(pos);
+            }
+        }
+
+        // a building that is taken away: its blocks, the ground stays
+        if (this.demolishTargets != null) {
+            for (long packed : this.demolishTargets) {
+                BlockPos pos = BlockPos.of(packed);
+                if (level.getBlockState(pos).isAir() || found.contains(pos)) continue;
+                found.add(pos);
+            }
+        }
 
         // Sort ascending by Y, then push — stack pops highest Y first → top-down mining.
         found.sort(java.util.Comparator.comparingInt(BlockPos::getY));
         for (BlockPos p : found) stackToFree.push(p);
     }
 
+    /** Server: the foundation also fills water under the build (a wall over a puddle). */
+    private boolean fillWater;
+
+    public void setFillWater(boolean fillWater) {
+        this.fillWater = fillWater;
+    }
+
     /** True if the builder has to clear something before building: the cut of the foundation. */
     public boolean needsClearing() {
-        return this.getFoundation();
+        return this.getFoundation() || this.demolishTargets != null;
     }
 
     public boolean getFoundation() {
@@ -441,7 +536,7 @@ public class BuildArea extends AbstractWorkAreaEntity {
             }
         }
 
-        for (BuildBlock fill : Foundation.computeFill(level, structure, getFillOverride(), WorkersServerConfig.FoundationMaxFillDepth.get())) {
+        for (BuildBlock fill : Foundation.computeFill(level, structure, getFillOverride(), WorkersServerConfig.FoundationMaxFillDepth.get(), fillWater)) {
             if (isCreative) {
                 level.setBlock(fill.getPos(), fill.getState(), 3);
             }
@@ -486,11 +581,24 @@ public class BuildArea extends AbstractWorkAreaEntity {
     }
 
     public static boolean canDirectlyReplace(BlockState levelState, BlockState buildingState) {
-        if (levelState.isAir()) return true;
+        // water and lava can not be mined: the block is placed into them
+        if (levelState.isAir() || isLiquid(levelState)) return true;
         if (buildingState.is(Blocks.DIRT_PATH)) {
             return isPathGround(levelState);
         }
+        // an old path becomes dirt again with the shovel, it is not broken first
+        if (isUnPath(levelState, buildingState)) return true;
         return false;
+    }
+
+    /** Dirt where a dirt path lies: the builder turns it back with his shovel, without material. */
+    public static boolean isUnPath(BlockState levelState, BlockState buildingState) {
+        return buildingState.is(Blocks.DIRT) && levelState.is(Blocks.DIRT_PATH);
+    }
+
+    /** Water, lava (source or flowing), bubble columns: nothing a builder can mine away. */
+    public static boolean isLiquid(BlockState state) {
+        return state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock || state.is(Blocks.BUBBLE_COLUMN);
     }
 
     /** Ground a shovel turns into dirt path (like a player does it). */
@@ -506,6 +614,8 @@ public class BuildArea extends AbstractWorkAreaEntity {
 
     public boolean statesMatch(BlockState levelState, BlockState buildingState) {
         if(buildingState == null) return true;
+        // air of the template where water is: the builder can not take the water away, it counts as done
+        if(buildingState.isAir() && isLiquid(levelState)) return true;
         if(levelState.is(Blocks.GRASS_BLOCK) && buildingState.is(Blocks.DIRT)) return true;
         if(levelState.is(Blocks.DIRT) && buildingState.is(Blocks.GRASS_BLOCK)) return true;
 
@@ -519,6 +629,11 @@ public class BuildArea extends AbstractWorkAreaEntity {
     }
 
     public List<ItemStack> getRequiredMaterials(CompoundTag tag) {
+        return requiredMaterials(tag, this.getCommandSenderWorld());
+    }
+
+    /** Base materials of a blueprint, without a build area (e.g. the Governor checks a template before he starts it). */
+    public static List<ItemStack> requiredMaterials(CompoundTag tag, Level level) {
         Map<Item, Integer> materialMap = new HashMap<>();
         List<ItemStack> stacks = new ArrayList<>();
 
@@ -532,7 +647,7 @@ public class BuildArea extends AbstractWorkAreaEntity {
             BlockState state = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), stateTag);
 
             Block block = state.getBlock();
-            Item item = BuildBlockParse.parseBlock(block, this.getCommandSenderWorld()).getItem();
+            Item item = BuildBlockParse.parseBlock(block, level).getItem();
 
             if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
                 DoubleBlockHalf half = state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF);
@@ -636,6 +751,7 @@ public class BuildArea extends AbstractWorkAreaEntity {
         this.remainingMaterials = null;
         this.remainingFinishedItems = null;
         this.paidWithCurrency = false;
+        this.started = false;
         this.entityData.set(BLOCKS_TOTAL, 0);
         this.updateProgress();
         this.setBuilder(null);
@@ -759,7 +875,80 @@ public class BuildArea extends AbstractWorkAreaEntity {
 
     public void setBuilder(@Nullable BuilderEntity builder) {
         this.builderUUID = builder != null ? builder.getUUID() : null;
-        this.entityData.set(BUILDER_NAME, builder != null ? builder.getName().getString() : "");
+        this.updateBuilderName(builder);
+    }
+
+    // ── Builders working here ─────────────────────────────────────────────────
+
+    /**
+     * Builders that work on this area (server only, not saved: after loading each builder registers again when
+     * his goal starts). A builder counts as long as this is his current area, also on a storage trip.
+     */
+    private final Set<UUID> workingBuilders = new LinkedHashSet<>();
+
+    /** Server: the builder works here now. The first one is the lead shown in the GUI. */
+    public void addBuilder(BuilderEntity builder) {
+        this.workingBuilders.add(builder.getUUID());
+        if (this.builderUUID == null || !this.workingBuilders.contains(this.builderUUID)) this.builderUUID = builder.getUUID();
+        this.isBeingWorkedOn = true;
+        this.updateBuilderName(null);
+    }
+
+    /** Server: the builder left this area (done, moved to another build, died). */
+    public void removeBuilder(BuilderEntity builder) {
+        this.workingBuilders.remove(builder.getUUID());
+        this.afterBuilderLeft();
+    }
+
+    /** Number of builders working here now, dead, unloaded or moved builders are dropped first. */
+    public int getBuilderCount() {
+        this.pruneBuilders();
+        return this.workingBuilders.size();
+    }
+
+    public boolean hasBuilder(BuilderEntity builder) {
+        return this.workingBuilders.contains(builder.getUUID());
+    }
+
+    /** The builder that came first and stays if builders are moved to other builds. */
+    public boolean isLeadBuilder(BuilderEntity builder) {
+        return builder.getUUID().equals(this.builderUUID);
+    }
+
+    @Override
+    public boolean isBeingWorkedOn() {
+        if (this.getCommandSenderWorld().isClientSide()) return super.isBeingWorkedOn();
+        return this.getBuilderCount() > 0;
+    }
+
+    private void pruneBuilders() {
+        if (!(this.getCommandSenderWorld() instanceof ServerLevel serverLevel)) return;
+        boolean changed = this.workingBuilders.removeIf(id -> {
+            Entity entity = serverLevel.getEntity(id);
+            return !(entity instanceof BuilderEntity builder && builder.isAlive() && builder.currentBuildArea == this);
+        });
+        if (changed) this.afterBuilderLeft();
+    }
+
+    private void afterBuilderLeft() {
+        if (this.builderUUID != null && !this.workingBuilders.contains(this.builderUUID)) {
+            this.builderUUID = this.workingBuilders.isEmpty() ? null : this.workingBuilders.iterator().next();
+        }
+        this.isBeingWorkedOn = !this.workingBuilders.isEmpty();
+        this.updateBuilderName(null);
+    }
+
+    /** GUI name: the lead builder, "+N" for the others. */
+    private void updateBuilderName(@Nullable BuilderEntity known) {
+        String name = "";
+        if (this.builderUUID != null) {
+            Entity lead = known != null && known.getUUID().equals(this.builderUUID) ? known
+                    : this.getCommandSenderWorld() instanceof ServerLevel serverLevel ? serverLevel.getEntity(this.builderUUID) : null;
+            if (lead != null) name = lead.getName().getString();
+            int others = this.workingBuilders.size() - (this.workingBuilders.contains(this.builderUUID) ? 1 : 0);
+            if (others > 0) name = name + " +" + others;
+        }
+        if (!name.equals(this.entityData.get(BUILDER_NAME))) this.entityData.set(BUILDER_NAME, name);
     }
 
     /** Blocks placed of the current build (doors and beds count each half). */
@@ -811,12 +1000,16 @@ public class BuildArea extends AbstractWorkAreaEntity {
         if (this.builderUUID == null || !this.getBuildStatus().isWorking()) return;
         if (!(this.getCommandSenderWorld() instanceof ServerLevel serverLevel)) return;
 
-        Entity entity = serverLevel.getEntity(this.builderUUID);
-        if (entity instanceof BuilderEntity builder && builder.isAlive() && builder.currentBuildArea == this) return;
+        // the lead may be gone while others still work here: one of them becomes the lead
+        if (this.getBuilderCount() > 0) return;
 
         this.setBuilder(null);
-        boolean started = !stackToPlace.isEmpty() || !stackToPlaceMultiBlock.isEmpty();
-        this.setBuildStatus(started ? BuildStatus.WAITING_FOR_BUILDER : BuildStatus.NONE);
+        this.setBuildStatus(hasWork() ? BuildStatus.WAITING_FOR_BUILDER : BuildStatus.NONE);
+    }
+
+    /** A builder has to come: Build was started and it is not done, even if no block is left to place. */
+    public boolean hasWork() {
+        return this.started || !stackToPlace.isEmpty() || !stackToPlaceMultiBlock.isEmpty();
     }
 
     public enum BuildStatus {
@@ -858,4 +1051,4 @@ public class BuildArea extends AbstractWorkAreaEntity {
             return index >= 0 && index < values().length ? values()[index] : NONE;
         }
     }
-}
+}

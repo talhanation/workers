@@ -1,5 +1,6 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.BuilderEntity;
 import com.talhanation.workers.entities.workarea.AbstractWorkAreaEntity;
 import com.talhanation.workers.entities.workarea.BuildArea;
@@ -93,6 +94,9 @@ public class BuilderWorkGoal extends Goal {
     // Where the builder stands while placing: never on a block of the building and outside the area if
     // possible, so he can not build himself in. He places only from there (WORK_REACH blocks around).
     private static final int WORK_REACH = 5;
+    // A block over water (a harbour, a fisher hut at the coast) is placed from the shore or from what he built
+    // there already: he does not go into the water, he can hardly move there. So the reach is larger there.
+    private static final int SHORE_REACH = 8;
     private static final int WORK_SPOT_TIMEOUT = 200;
     @Nullable private BlockPos workSpot;
     @Nullable private BlockPos workTarget;
@@ -136,6 +140,9 @@ public class BuilderWorkGoal extends Goal {
         if(blockPos != null) this.builderEntity.getLookControl().setLookAt(blockPos.getCenter());
 
         if(!isBuildingAreaAvailable()) return;
+        // the area forgets its builders when it is loaded again: he registers again
+        if(builderEntity.currentBuildArea != null && state != State.SELECT_WORK_AREA && builderEntity.tickCount % 20 == 0
+                && !builderEntity.currentBuildArea.hasBuilder(builderEntity)) builderEntity.currentBuildArea.addBuilder(builderEntity);
 
         if(state != State.SELECT_WORK_AREA && this.builderEntity.currentBuildArea == null){
             this.blockPos = null;
@@ -153,6 +160,16 @@ public class BuilderWorkGoal extends Goal {
         // stepping aside / leaving the area before a block is placed
         if(this.tickEscape()) return;
 
+        // several builders on one build while another build has none: one of them goes there
+        if(builderEntity.tickCount % REBALANCE_INTERVAL == 0 && state != State.SELECT_WORK_AREA && state != State.DONE && state != State.ERROR){
+            BuildArea other = this.findLessBusyArea();
+            if(other != null){
+                this.switchArea(other);
+                setState(State.SELECT_WORK_AREA);
+                return;
+            }
+        }
+
         if(builderEntity.tickCount % 10 == 0){
             if(state == State.PLACE_BLOCKS || state == State.PLACE_MULTIBLOCK){
                 // placing: walk to a work spot near the block, not onto the block itself.
@@ -161,15 +178,18 @@ public class BuilderWorkGoal extends Goal {
                 if(walkingToWork) return;
             }
             else if(blockPos != null && moveToPosition(blockPos, 40)) return;
+        }
 
+        // breaking every tick, as fast as the miner; the walk above brings him near enough first
+        if(state == State.BREAK_BLOCKS || state == State.FREE_AREA){
+            if(blockPos != null && builderEntity.getHorizontalDistanceTo(blockPos.getCenter()) >= 40) return;
 
             if(state == State.BREAK_BLOCKS){
                 if(this.mineBlocks(this.stackToBreak)) return;
 
                 setState(State.PREPARE_PLACE_BLOCKS);
             }
-
-            if(state == State.FREE_AREA){
+            else{
                 if(this.mineFreeBlocks(this.stackToFree)) return;
 
                 this.builderEntity.currentBuildArea.setFreeAreaDone(true);
@@ -180,18 +200,20 @@ public class BuilderWorkGoal extends Goal {
         if(builderEntity.tickCount % 5 != 0) return;
         switch(state){
             case SELECT_WORK_AREA ->{
-                if(builderEntity.currentBuildArea != null) setState(State.MOVE_TO_WORK_AREA);
-
-                List<BuildArea> areas = getAvailableWorkAreasByPriority((ServerLevel) builderEntity.getCommandSenderWorld(), builderEntity, builderEntity.currentBuildArea);
-
-                if (!areas.isEmpty()) {
-                    builderEntity.currentBuildArea = areas.get(0);
+                BuildArea current = builderEntity.currentBuildArea;
+                if (current == null) {
+                    List<BuildArea> areas = getAvailableWorkAreasByPriority((ServerLevel) builderEntity.getCommandSenderWorld(), builderEntity, null);
+                    if (!areas.isEmpty()) builderEntity.currentBuildArea = areas.get(0);
+                }
+                // after a storage trip or sleeping: a build without a builder goes first
+                else {
+                    BuildArea other = this.findLessBusyArea();
+                    if (other != null) this.switchArea(other);
                 }
 
                 if(builderEntity.currentBuildArea == null) return;
 
-                builderEntity.currentBuildArea.setBeingWorkedOn(true);
-                builderEntity.currentBuildArea.setBuilder(builderEntity);
+                builderEntity.currentBuildArea.addBuilder(builderEntity);
                 this.builderEntity.currentBuildArea.setTime(0);
                 workDone = false;
                 // start() runs again after every storage trip, only forget the missing materials for a new area
@@ -200,6 +222,7 @@ public class BuilderWorkGoal extends Goal {
                     this.missingItems.clear();
                     this.requestedItems.clear();
                     this.lastNotifyText = null;
+                    this.verifyRounds = 0;
                 }
                 setState(State.MOVE_TO_WORK_AREA);
             }
@@ -230,7 +253,7 @@ public class BuilderWorkGoal extends Goal {
                 boolean hasDigger = builderEntity.getInventory().hasAnyMatching(
                         itemStack -> itemStack.getItem() instanceof DiggerItem);
                 if (!hasDigger) {
-                    notifyOwnerThrottled(Component.literal(builderEntity.getName().getString() + ": I need a pickaxe to clear the area."));
+                    // fetched from the storage; only if no storage has one, the fetch tells the owner
                     builderEntity.addNeededItem(new NeededItem(
                             stack -> stack.getItem() instanceof PickaxeItem, 1, true));
                     this.blockPos = null;
@@ -257,7 +280,7 @@ public class BuilderWorkGoal extends Goal {
                 boolean hasDigger = builderEntity.getInventory().hasAnyMatching(
                         itemStack -> itemStack.getItem() instanceof DiggerItem);
                 if (!hasDigger) {
-                    notifyOwnerThrottled(Component.literal(builderEntity.getName().getString() + ": I need a pickaxe to clear the area."));
+                    // fetched from the storage; only if no storage has one, the fetch tells the owner
                     builderEntity.addNeededItem(new NeededItem(
                             stack -> stack.getItem() instanceof PickaxeItem, 1, true));
                     this.blockPos = null;
@@ -272,6 +295,8 @@ public class BuilderWorkGoal extends Goal {
             }
 
             case PREPARE_PLACE_BLOCKS -> {
+                // just loaded: the block list comes in a moment, an empty one does not mean finished
+                if (builderEntity.currentBuildArea.isRestoring()) return;
                 if (builderEntity.currentBuildArea.stackToPlace.isEmpty()) {
                     if (!builderEntity.currentBuildArea.stackToPlaceMultiBlock.isEmpty()) {
                         setState(State.PREPARE_PLACE_MULTIBLOCK);
@@ -321,6 +346,15 @@ public class BuilderWorkGoal extends Goal {
                                 continue;
                             }
                         }
+                        // an old path back to dirt: with the shovel, no material
+                        if (BuildArea.isUnPath(level.getBlockState(pos), buildBlock.getState())) {
+                            if (!paid && !hasShovel()) {
+                                needsShovel = true;
+                                continue;
+                            }
+                            stackToPlace.push(pos);
+                            continue;
+                        }
 
                         Block block = buildBlock.getState().getBlock();
                         Item item = BuildBlockParse.parseBlock(block, level).getItem();
@@ -364,7 +398,7 @@ public class BuilderWorkGoal extends Goal {
                     long time = level.getGameTime();
                     if (time - lastShovelRequest > MISSING_RETRY) {
                         lastShovelRequest = time;
-                        notifyOwnerThrottled(Component.literal(builderEntity.getName().getString() + ": I need a shovel to make dirt paths."));
+                        // fetched from the storage; only if no storage has one, the fetch tells the owner
                         builderEntity.addNeededItem(new NeededItem(stack -> stack.getItem() instanceof ShovelItem, 1, true));
                     }
                 }
@@ -432,6 +466,27 @@ public class BuilderWorkGoal extends Goal {
 
             case DONE -> {
                 if(!workDone){
+                    BuildArea checked = builderEntity.currentBuildArea;
+                    // another builder of the same build finished it already: only leave, it is not finished twice
+                    if (checked.isDone()) {
+                        workDone = true;
+                        checked.removeBuilder(builderEntity);
+                        if(this.builderEntity.getFollowState() == 6) this.builderEntity.setFollowState(0);
+                        blockPos = null;
+                        builderEntity.currentBuildArea = null;
+                        this.start();
+                        return;
+                    }
+                    // after loading the block list is made again: until then an empty list means nothing
+                    if (checked.isRestoring()) return;
+                    // finished only when the blocks stand in the world: else the list is made again, he goes on
+                    // (a few rounds at most, a block that can never stand must not keep him here forever)
+                    if (verifyRounds < MAX_VERIFY_ROUNDS && checked.restartIfUnfinished()) {
+                        verifyRounds++;
+                        this.blockPos = null;
+                        setState(State.MOVE_TO_WORK_AREA);
+                        return;
+                    }
                     workDone = true;
 
                     // Spawn any entities that were scanned with the structure (work areas, etc.)
@@ -441,7 +496,7 @@ public class BuilderWorkGoal extends Goal {
                     // the Governor's job is done, the builder picks his next area himself again
                     if (finished.getUUID().equals(builderEntity.getAssignedWorkArea())) builderEntity.setAssignedWorkArea(null);
 
-                    builderEntity.currentBuildArea.setBeingWorkedOn(false);
+                    builderEntity.currentBuildArea.removeBuilder(builderEntity);
                     if(this.builderEntity.getFollowState() == 6) this.builderEntity.setFollowState(0);//Wander
                     //ONLY FOR BUILDING AREA WILL REMOVE IT
                     this.builderEntity.currentBuildArea.setDone(true);
@@ -603,13 +658,10 @@ public class BuilderWorkGoal extends Goal {
         Map<Item, Integer> stored = new HashMap<>();
         if (items.isEmpty()) return stored;
 
-        List<StorageArea> storages = builderEntity.getCommandSenderWorld().getEntitiesOfClass(StorageArea.class, builderEntity.getBoundingBox().inflate(64));
+        List<StorageArea> storages = builderEntity.getCommandSenderWorld().getEntitiesOfClass(StorageArea.class, builderEntity.getBoundingBox().inflate(AbstractWorkerEntity.STORAGE_RANGE));
         storages.removeIf(storage -> !storage.canWorkHere(builderEntity));
 
-        UUID lastStorage = builderEntity.lastStorage;
-        if (lastStorage != null && storages.stream().anyMatch(storage -> storage.getUUID().equals(lastStorage))) {
-            storages.removeIf(storage -> !storage.getUUID().equals(lastStorage));
-        }
+        // all storages in range: the fetch goes through all of them, not only the last one
 
         for (StorageArea storage : storages) {
             storage.scanStorageBlocks();
@@ -651,6 +703,10 @@ public class BuilderWorkGoal extends Goal {
         builderEntity.notifyOwnerAlways(message);
     }
 
+    /** Rounds the finished build was found unfinished and started again (see the DONE state). */
+    private int verifyRounds;
+    private static final int MAX_VERIFY_ROUNDS = 3;
+
     int blockBreakTime;
     public boolean mineFreeBlocks(Stack<BlockPos> positions){
         if(positions == null) return false;
@@ -662,7 +718,8 @@ public class BuilderWorkGoal extends Goal {
         }
 
         BlockState state = builderEntity.getCommandSenderWorld().getBlockState(blockPos);
-        if(state.isAir() || builderEntity.shouldIgnoreBlock(state)){
+        // water is never mined (it can not be): skipped like air
+        if(state.isAir() || BuildArea.isLiquid(state) || builderEntity.shouldIgnoreBlock(state)){
             if(positions.isEmpty()){
                 this.blockPos = null;
                 return false;
@@ -688,7 +745,7 @@ public class BuilderWorkGoal extends Goal {
             }
 
             BlockState state = builderEntity.getCommandSenderWorld().getBlockState(blockPos);
-            if(state.isAir() || builderEntity.shouldIgnoreBlock(state)){
+            if(state.isAir() || BuildArea.isLiquid(state) || builderEntity.shouldIgnoreBlock(state)){
                 if(!positions.isEmpty()){
                     blockPos = this.getNewMiningPosition(positions);
                 }
@@ -862,7 +919,7 @@ public class BuilderWorkGoal extends Goal {
             }
             else if(buildingState != null) {
                 // only from the work spot (a block that closes the way out is placed from outside)
-                if (!blockPos.equals(outsidePlacePos) && !isInReach(builderEntity.blockPosition(), blockPos, WORK_REACH + 1)) return true;
+                if (!blockPos.equals(outsidePlacePos) && !isInReach(builderEntity.blockPosition(), blockPos, reachFor(blockPos) + 1)) return true;
 
                 if (!levelState.isAir() && !BuildArea.canDirectlyReplace(levelState, buildingState)) {
                     this.builderEntity.changeTool(levelState);
@@ -890,6 +947,9 @@ public class BuilderWorkGoal extends Goal {
 
                 if (buildingState.is(Blocks.DIRT_PATH)) {
                     return placeDirtPath(positions, levelState);
+                }
+                if (BuildArea.isUnPath(levelState, buildingState)) {
+                    return unPath();
                 }
 
                 BuildBlockParse blockParse = BuildBlockParse.parseBlock(buildingState.getBlock(), builderEntity.getCommandSenderWorld());
@@ -974,7 +1034,7 @@ public class BuilderWorkGoal extends Goal {
         if (blockPos == null) {
             blockPos = positions.pop();
         }
-        if (!isInReach(builderEntity.blockPosition(), blockPos, WORK_REACH + 1)) return true;
+        if (!isInReach(builderEntity.blockPosition(), blockPos, reachFor(blockPos) + 1)) return true;
 
         BlockState buildingState = builderEntity.currentBuildArea.getStateFromMultiBlockPos(blockPos);
         if (buildingState != null) {
@@ -1243,6 +1303,14 @@ public class BuilderWorkGoal extends Goal {
             workSpotTicks = 0;
         }
         if (workSpot == null) {
+            if (reachFor(target) == SHORE_REACH && builderEntity.isInWater()) {
+                // in the water and no dry spot in reach: out to the nearest dry spot first, from there he goes on
+                BlockPos dry = findStandSpot(level, null, null, false);
+                if (dry != null) {
+                    walkToSpot(dry);
+                    return true;
+                }
+            }
             // no free spot near the block: walk to the block like before (30 = within the place reach of 6)
             return moveToPosition(target, 30);
         }
@@ -1270,7 +1338,8 @@ public class BuilderWorkGoal extends Goal {
         BlockPos origin = builderEntity.blockPosition();
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
-        for (BlockPos candidate : BlockPos.betweenClosed(target.offset(-WORK_REACH, -8, -WORK_REACH), target.offset(WORK_REACH, 2, WORK_REACH))) {
+        int reach = reachFor(target);
+        for (BlockPos candidate : BlockPos.betweenClosed(target.offset(-reach, -8, -reach), target.offset(reach, 2, reach))) {
             if (!isGoodWorkSpot(level, candidate, target, secondaryPos)) continue;
 
             double score = candidate.distSqr(target) + 0.25D * candidate.distSqr(origin);
@@ -1285,7 +1354,7 @@ public class BuilderWorkGoal extends Goal {
     }
 
     private boolean isGoodWorkSpot(Level level, BlockPos spot, BlockPos target, @Nullable BlockPos secondaryPos) {
-        if (!isInReach(spot, target, WORK_REACH)) return false;
+        if (!isInReach(spot, target, reachFor(target))) return false;
         BlockPos head = spot.above();
         // not on the block and not right next to it, so placing it can not hit or box him in
         if (isNextTo(spot, target) || (secondaryPos != null && isNextTo(spot, secondaryPos))) return false;
@@ -1328,6 +1397,15 @@ public class BuilderWorkGoal extends Goal {
         else {
             builderEntity.getNavigation().moveTo(x, spot.getY(), z, 0.8F);
         }
+    }
+
+    /** {@link #SHORE_REACH} for a block over water (water at it or up to 3 blocks below), else {@link #WORK_REACH}. */
+    private int reachFor(BlockPos target) {
+        Level level = builderEntity.getCommandSenderWorld();
+        for (int dy = 0; dy <= 3; dy++) {
+            if (!level.getFluidState(target.below(dy)).isEmpty()) return SHORE_REACH;
+        }
+        return WORK_REACH;
     }
 
     /** Horizontal reach, he can place higher and lower blocks like before. */
@@ -1397,6 +1475,26 @@ public class BuilderWorkGoal extends Goal {
         return true;
     }
 
+    /** A dirt path becomes dirt again: the shovel loosens it, no material is needed (like the path, the other way). */
+    private boolean unPath() {
+        Level level = builderEntity.getCommandSenderWorld();
+        boolean paid = builderEntity.currentBuildArea.isPaidWithCurrency();
+        if (!paid) {
+            // the next round asks for one
+            if (!hasShovel()) {
+                blockPos = null;
+                return false;
+            }
+            builderEntity.switchMainHandItem(itemStack -> itemStack.getItem() instanceof ShovelItem);
+        }
+        level.setBlockAndUpdate(blockPos, Blocks.DIRT.defaultBlockState());
+        level.playSound(null, blockPos, SoundEvents.SHOVEL_FLATTEN, SoundSource.BLOCKS, 1.0F, 1.0F);
+        builderEntity.swing(InteractionHand.MAIN_HAND);
+        if (!paid) builderEntity.damageMainHandItem();
+        builderEntity.currentBuildArea.removeBuildBlockToPlace(blockPos);
+        return true;
+    }
+
     //PERFORMANCE HEAVY DO NOT USE FREQUENTLY
     private boolean canSeeBlock(Level level, Vec3 start, BlockPos target) {
         Vec3 targetCenter = target.getCenter();
@@ -1420,15 +1518,55 @@ public class BuilderWorkGoal extends Goal {
         return true;
     }
 
+    /** Ticks between two checks whether a builder should move from a shared build to one without a builder. */
+    private static final int REBALANCE_INTERVAL = 100;
+
+    /**
+     * Another build this builder should rather work on: it has at least two builders fewer than his current one
+     * (counting him), so builds are made side by side. The lead of a build stays there. Null = stay.
+     */
+    @Nullable
+    private BuildArea findLessBusyArea() {
+        BuildArea current = builderEntity.currentBuildArea;
+        if (current == null || current.isRemoved() || current.isDone()) return null;
+        if (!(builderEntity.getCommandSenderWorld() instanceof ServerLevel level)) return null;
+        int here = current.getBuilderCount() + (current.hasBuilder(builderEntity) ? 0 : 1);
+        if (here <= 1) return null;
+        if (current.isLeadBuilder(builderEntity) && current.hasBuilder(builderEntity)) return null;
+
+        List<BuildArea> areas = getAvailableWorkAreasByPriority(level, builderEntity, current);
+        if (areas.isEmpty()) return null;
+        BuildArea best = areas.get(0);
+        return best.getBuilderCount() < here - 1 ? best : null;
+    }
+
+    /** Leaves the current build for another one, his work on the old one stays on its lists. */
+    private void switchArea(BuildArea next) {
+        BuildArea old = builderEntity.currentBuildArea;
+        if (old != null) old.removeBuilder(builderEntity);
+        builderEntity.getNavigation().stop();
+        this.blockPos = null;
+        this.escapePos = null;
+        this.outsidePlacePos = null;
+        this.workSpot = null;
+        this.plannedPositions = null;
+        builderEntity.currentBuildArea = next;
+    }
+
+    /**
+     * Builds he may work on, best first: the ones with the fewest builders (none first, so builds are made side by
+     * side), then the one waiting longest. Several builders work on one build only if there is no other.
+     */
     public static List<BuildArea> getAvailableWorkAreasByPriority(ServerLevel level, BuilderEntity builderEntity, @Nullable BuildArea currentArea) {
-        List<BuildArea> list = builderEntity.findWorkAreas(BuildArea.class, 64);
+        List<BuildArea> list = builderEntity.findWorkAreas(BuildArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
         Map<BuildArea, Integer> priorityMap = new HashMap<>();
 
         for (BuildArea area : list) {
             if (area == null || area == currentArea || !area.canWorkHere(builderEntity)) continue;
 
-            if(area.isDone() || area.stackToPlace.isEmpty()) continue;
+            // started builds with nothing left to place too: he clears and finishes them, else they stay open forever
+            if(area.isDone() || !area.hasWork()) continue;
 
             int priority = 0;
 
@@ -1440,10 +1578,6 @@ public class BuilderWorkGoal extends Goal {
                 priority += 1;
             }
 
-            if (!area.isBeingWorkedOn()) {
-                priority += 3;
-            }
-
             priority += area.time;
 
             //double dist = area.position().distanceToSqr(builderEntity.position());
@@ -1453,8 +1587,16 @@ public class BuilderWorkGoal extends Goal {
         }
 
 
+        Map<BuildArea, Integer> builders = new HashMap<>();
+        for (BuildArea area : priorityMap.keySet()) {
+            builders.put(area, area.getBuilderCount() - (area.hasBuilder(builderEntity) ? 1 : 0));
+        }
         List<BuildArea> sorted = new ArrayList<>(priorityMap.keySet());
-        sorted.sort((a, b) -> Integer.compare(priorityMap.get(b), priorityMap.get(a)));
+        sorted.sort((a, b) -> {
+            int byBuilders = Integer.compare(builders.get(a), builders.get(b));
+            if (byBuilders != 0) return byBuilders;
+            return Integer.compare(priorityMap.get(b), priorityMap.get(a));
+        });
 
         return sorted;
     }
@@ -1497,4 +1639,4 @@ public class BuilderWorkGoal extends Goal {
         DONE,
         ERROR
     }
-}
+}

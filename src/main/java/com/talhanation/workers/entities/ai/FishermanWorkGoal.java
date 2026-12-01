@@ -1,5 +1,6 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.FishermanEntity;
 import com.talhanation.workers.entities.FishingBobberEntity;
 import com.talhanation.workers.entities.workarea.FishingArea;
@@ -33,6 +34,8 @@ public class FishermanWorkGoal extends Goal {
     public BlockPos blockPos;
     private int catchTime = 0;
     private int throwTime;
+    /** {@link FishingArea#getAreaChanges()} of the current area when he took it. */
+    private int seenAreaChanges;
     public FishermanWorkGoal(FishermanEntity fisherman) {
         this.fisherman = fisherman;
         setFlags(EnumSet.of(Flag.LOOK, Flag.MOVE));
@@ -51,10 +54,19 @@ public class FishermanWorkGoal extends Goal {
         return false;
     }
 
+    /** The next choice of a work area takes the nearest one (see {@link AbstractWorkerEntity#takeNearestAreaPick}). */
+    private boolean pickNearest;
+
     @Override
     public void start() {
         super.start();
         if(fisherman.getFollowState() == 0) fisherman.setFollowState(6); //Working
+        // a new start of the work (morning, sent to work again): the nearest work area first
+        if (fisherman.takeNearestAreaPick()) {
+            if (fisherman.currentFishingArea != null) fisherman.currentFishingArea.setBeingWorkedOn(false);
+            fisherman.currentFishingArea = null;
+            pickNearest = true;
+        }
         setState(State.SELECT_WORK_AREA);
     }
 
@@ -84,14 +96,30 @@ public class FishermanWorkGoal extends Goal {
             return;
         }
 
+        // the area was moved, rotated or resized: the line is pulled in, he walks to the new one
+        if(state != State.SELECT_WORK_AREA && this.fisherman.currentFishingArea.getAreaChanges() != seenAreaChanges){
+            this.seenAreaChanges = this.fisherman.currentFishingArea.getAreaChanges();
+            if(this.fishingBobber != null){
+                this.fishingBobber.discard();
+                this.fishingBobber = null;
+            }
+            this.blockPos = null;
+            setState(State.MOVE_TO_WORK_AREA);
+            return;
+        }
+
         switch(state){
             case SELECT_WORK_AREA -> {
                 if(this.fisherman.currentFishingArea != null) setState(State.MOVE_TO_WORK_AREA);
 
-                if(++cooldown < fisherman.getRandom().nextInt(300)) return;
+                if(!pickNearest && ++cooldown < fisherman.getRandom().nextInt(300)) return;
                 this.cooldown = 0;
 
                 List<FishingArea> areas = getAvailableWorkAreasByPriority((ServerLevel) fisherman.getCommandSenderWorld(), fisherman, this.fisherman.currentFishingArea);
+                if (pickNearest) {
+                    pickNearest = false;
+                    AbstractWorkerEntity.sortNearestFree(areas, fisherman);
+                }
 
                 if (!areas.isEmpty()) {
                     this.fisherman.currentFishingArea = areas.get(0);
@@ -101,6 +129,7 @@ public class FishermanWorkGoal extends Goal {
 
                 this.fisherman.currentFishingArea.setBeingWorkedOn(true);
                 this.fisherman.currentFishingArea.setTime(0);
+                this.seenAreaChanges = this.fisherman.currentFishingArea.getAreaChanges();
 
                 setState(State.MOVE_TO_WORK_AREA);
             }
@@ -220,7 +249,7 @@ public class FishermanWorkGoal extends Goal {
     }
 
     public static List<FishingArea> getAvailableWorkAreasByPriority(ServerLevel level, FishermanEntity fisherman, @Nullable FishingArea currentArea) {
-        List<FishingArea> list = fisherman.findWorkAreas(FishingArea.class, 64);
+        List<FishingArea> list = fisherman.findWorkAreas(FishingArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
 
         return list;

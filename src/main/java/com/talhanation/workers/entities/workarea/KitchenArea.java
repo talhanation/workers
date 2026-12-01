@@ -37,7 +37,7 @@ public class KitchenArea extends AbstractWorkAreaEntity implements IPermissionAr
     public static final EntityDataAccessor<Boolean> USE_STORAGE       = SynchedEntityData.defineId(KitchenArea.class, EntityDataSerializers.BOOLEAN);
 
     /** Storage areas within this range are used to fetch raw food and fuel. */
-    public static final int STORAGE_RANGE = 64;
+    public static final int STORAGE_RANGE = AbstractWorkerEntity.STORAGE_RANGE;
 
     public Map<BlockPos, AbstractFurnaceBlockEntity> furnaceMap   = new HashMap<>();
     public Map<BlockPos, Container>                  containerMap = new HashMap<>();

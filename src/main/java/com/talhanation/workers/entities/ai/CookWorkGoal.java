@@ -1,5 +1,6 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.CookEntity;
 import com.talhanation.workers.entities.workarea.KitchenArea;
 import com.talhanation.workers.entities.workarea.StorageArea;
@@ -1037,9 +1038,9 @@ public class CookWorkGoal extends Goal {
         return false;
     }
 
-    /** Fuel fetched from a storage: coal and charcoal only. */
+    /** Fuel fetched from a storage: what he burns in the kitchen, coal and charcoal, planks, logs. */
     private boolean isFuel(ItemStack stack) {
-        return stack.is(ItemTags.COALS);
+        return isKitchenFuel(stack);
     }
 
     /** Fuel the cook burns from the kitchen: coal/charcoal, planks, logs. */
@@ -1328,7 +1329,7 @@ public class CookWorkGoal extends Goal {
 
     @Nullable
     private KitchenArea findBestArea(ServerLevel level) {
-        List<KitchenArea> areas = cook.findWorkAreas(KitchenArea.class, 64);
+        List<KitchenArea> areas = cook.findWorkAreas(KitchenArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
         KitchenArea best = null;
         int bestScore    = -1;

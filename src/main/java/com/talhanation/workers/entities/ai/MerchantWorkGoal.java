@@ -1,11 +1,13 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.MerchantEntity;
 import com.talhanation.workers.entities.workarea.MarketArea;
 import com.talhanation.workers.entities.workarea.StorageArea;
 import com.talhanation.workers.entities.workarea.WorkshopArea;
 import com.talhanation.workers.world.VillagerInviteRegistry;
 import com.talhanation.workers.world.VillagerPriceTable;
+import com.talhanation.workers.world.WorkAreaIndex;
 import com.talhanation.workers.world.WorkersMerchantTrade;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
@@ -1084,8 +1086,7 @@ public class MerchantWorkGoal extends Goal {
         }
 
         // 2. Find the best free unassigned area
-        List<MarketArea> areas = level.getEntitiesOfClass(MarketArea.class,
-                merchant.getBoundingBox().inflate(64));
+        List<MarketArea> areas = WorkAreaIndex.get(level).inRange(MarketArea.class, merchant.blockPosition(), AbstractWorkerEntity.WORK_AREA_RANGE);
 
         MarketArea best      = null;
         int        bestScore = -1;
@@ -1118,4 +1119,4 @@ public class MerchantWorkGoal extends Goal {
         STORE_FETCHED,
         DELIVER
     }
-}
+}

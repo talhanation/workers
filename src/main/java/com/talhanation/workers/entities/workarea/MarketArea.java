@@ -47,7 +47,7 @@ public class MarketArea extends AbstractWorkAreaEntity implements IPermissionAre
     public static final EntityDataAccessor<Boolean> MERCHANT_TRAVELLING = SynchedEntityData.defineId(MarketArea.class, EntityDataSerializers.BOOLEAN);
     private static final int DIRECTORY_UPDATE_INTERVAL = 200;
     /** Storages within this range around the market are used by the merchant. */
-    public static final int STORAGE_RANGE = 64;
+    public static final int STORAGE_RANGE = AbstractWorkerEntity.STORAGE_RANGE;
     public Map<BlockPos, Container> containerMap = new HashMap<>();
 
     /** Persistent server-side UUID of the assigned merchant (one per market). */

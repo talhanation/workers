@@ -187,11 +187,28 @@ public class WorkerGoHomeGoal extends Goal {
         );
 
         if (bedPos.distToCenterSqr(worker.position()) <= 35) {
-            worker.startSleeping(bedPos);
-            worker.setSleepingPos(bedPos);
+            // on the head part, so he lies along the bed
+            BlockPos head = bedHead(worker.getCommandSenderWorld(), bedPos);
+            worker.startSleeping(head);
+            worker.setSleepingPos(head);
             nav.stop();
             setState(State.SLEEP);
         }
+    }
+
+    /**
+     * The head part of a bed: lying there the body lies along the bed (the renderer puts the head on the sleeping
+     * position and the feet towards the foot). Lying on the foot part the body hangs out over the end of the bed.
+     */
+    private static BlockPos bedHead(net.minecraft.world.level.Level level, BlockPos pos) {
+        net.minecraft.world.level.block.state.BlockState state = level.getBlockState(pos);
+        if (state.hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART)
+                && state.hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING)
+                && state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART)
+                == net.minecraft.world.level.block.state.properties.BedPart.FOOT) {
+            return pos.relative(state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING));
+        }
+        return pos;
     }
 
     //////////////////////////////// HOME AREA SELECTION ////////////////////////

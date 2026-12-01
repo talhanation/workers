@@ -21,6 +21,8 @@ public class WorkersServerConfig {
     public static ForgeConfigSpec.IntValue CraftsmanCost;
     public static ForgeConfigSpec.IntValue StorekeeperCost;
     public static ForgeConfigSpec.IntValue FishermanCost;
+    public static ForgeConfigSpec.DoubleValue WorkerTradeGrowth;
+    public static ForgeConfigSpec.DoubleValue WorkerTradeExperience;
     public static ForgeConfigSpec.IntValue AnimalFarmerCost;
     public static ForgeConfigSpec.ConfigValue<List<? extends Integer>> CraftsmanMoraleTicks;
     public static ForgeConfigSpec.BooleanValue VillagerBreedMixinEnabled;
@@ -44,6 +46,15 @@ public class WorkersServerConfig {
     public static ForgeConfigSpec.ConfigValue<List<String>> LumberjackPickup;
     public static ForgeConfigSpec.ConfigValue<List<String>> FishermanPickup;
     public static ForgeConfigSpec.BooleanValue WorkersReplaceAllay;
+    public static ForgeConfigSpec.BooleanValue GovernorFoundVillages;
+    public static ForgeConfigSpec.IntValue GovernorMaxFoundedVillages;
+    public static ForgeConfigSpec.BooleanValue WanderingWorkers;
+    public static ForgeConfigSpec.IntValue WanderingWorkerChance;
+    public static ForgeConfigSpec.IntValue WanderingWorkerDays;
+    public static ForgeConfigSpec.BooleanValue WorkersSimulation;
+    public static ForgeConfigSpec.DoubleValue SimulationEfficiency;
+    public static ForgeConfigSpec.IntValue SimulationMaxDays;
+    public static ForgeConfigSpec.BooleanValue SimulationLog;
     public static ArrayList<String> FARMER_PICKUP = new ArrayList<>(
             Arrays.asList(
                     "minecraft:wheat",
@@ -357,6 +368,23 @@ public class WorkersServerConfig {
                 .worldRestart()
                 .defineInRange("AnimalFarmerCost", 20, 0, 1453);
 
+        WorkerTradeGrowth = BUILDER.comment("""
+                        
+                        How many workers a Noble Villager offers compared to recruits: their uses at the start, the new
+                        uses on every trader level and what comes back while he sleeps. 0.25 = a quarter of it.
+                        \t(takes effect after restart)
+                        \tdefault: 0.25""")
+                .worldRestart()
+                .defineInRange("WorkerTradeGrowth", 0.25D, 0D, 1D);
+
+        WorkerTradeExperience = BUILDER.comment("""
+                        
+                        How much a Noble Villager rises for hiring a worker compared to a recruit. 1.75 = 75 % more.
+                        \t(takes effect after restart)
+                        \tdefault: 1.75""")
+                .worldRestart()
+                .defineInRange("WorkerTradeExperience", 1.75D, 0D, 10D);
+
         CraftsmanMoraleTicks = BUILDER.comment("""
                         
                         Ticks the craftsman needs for one crafted item, depending on his morale.
@@ -498,6 +526,65 @@ public class WorkersServerConfig {
                         \tdefault: true""")
                 .worldRestart()
                 .define("WorkersReplaceAllay", true);
+
+        GovernorFoundVillages = BUILDER.comment("""
+
+                        Should the Governor found new villages in his claim? Only when every village of the claim has all its
+                        nobles (NobleMaxPerVillage of Recruits) and he still lacks workers no noble offers. He builds a square
+                        with a bell (needs a bell item) and villager houses, then up to 3 jobless villagers move there.
+                        \tdefault: true""")
+                .define("GovernorFoundVillages", true);
+
+        GovernorMaxFoundedVillages = BUILDER.comment("""
+
+                        How many villages a Governor founds at most in one claim.
+                        \tdefault: 2""")
+                .defineInRange("GovernorMaxFoundedVillages", 2, 0, 16);
+
+        WanderingWorkers = BUILDER.comment("""
+
+                        Should wandering workers come to villages? A worker without owner arrives in the morning and can be hired
+                        like a free recruit. In a claim with a Governor they are mostly the workers he can not hire otherwise.
+                        \tdefault: true""")
+                .define("WanderingWorkers", true);
+
+        WanderingWorkerChance = BUILDER.comment("""
+
+                        Chance in percent per day and village (with at least NobleMinInhabitants inhabitants) that a wandering
+                        worker arrives. Doubled when a worker house with a free bed stands near the village.
+                        \tdefault: 15""")
+                .defineInRange("WanderingWorkerChance", 15, 0, 100);
+
+        WanderingWorkerDays = BUILDER.comment("""
+
+                        Days a wandering worker stays before he may leave again if nobody hires him.
+                        \tdefault: 3""")
+                .defineInRange("WanderingWorkerDays", 3, 1, 100);
+
+        WorkersSimulation = BUILDER.comment("""
+
+                        Should workers go on working when nobody is near (their chunks are unloaded or do not tick)?
+                        A work area works only together with its worker; what they make goes into the storage, else into the inventory of the worker.
+                        \tdefault: true""")
+                .define("WorkersSimulation", true);
+
+        SimulationEfficiency = BUILDER.comment("""
+
+                        Share of what the workers would make in the same time, while nobody is near.
+                        \tdefault: 0.5""")
+                .defineInRange("SimulationEfficiency", 0.5D, 0.0D, 0.5D);
+
+        SimulationMaxDays = BUILDER.comment("""
+
+                        Days after the last visit of a player in which the workers still go on working.
+                        \tdefault: 10""")
+                .defineInRange("SimulationMaxDays", 10, 1, 10);
+
+        SimulationLog = BUILDER.comment("""
+
+                        Write every step of the offline simulation into the server log (for tests): what each area made, what was booked into chests, workers and the world.
+                        \tdefault: false""")
+                .define("SimulationLog", false);
 
         MinerPickup = BUILDER.comment("""
                         

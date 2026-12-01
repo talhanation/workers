@@ -3,6 +3,7 @@ package com.talhanation.workers.client.gui;
 import com.talhanation.recruits.client.gui.CommandScreen;
 import com.talhanation.recruits.client.gui.commandscreen.ICommandCategory;
 import com.talhanation.recruits.client.gui.group.RecruitsCommandButton;
+import com.talhanation.recruits.client.gui.widgets.RecruitsCheckBox;
 import com.talhanation.recruits.world.RecruitsGroup;
 import com.talhanation.workers.WorkAreaTypes;
 import com.talhanation.workers.WorkersMain;
@@ -48,6 +49,8 @@ public class WorkerCommandScreen implements ICommandCategory {
     private static final MutableComponent TOOLTIP_PLACE_WORKSHOP_AREA = Component.translatable("gui.workers.command.tooltip.place_workshop");
     private static final MutableComponent TOOLTIP_DISABLED_BY_SERVER = Component.translatable("gui.workers.command.tooltip.disabled_by_server");
     private static final MutableComponent TOOLTIP_NOT_IN_CLAIM = Component.translatable("gui.workers.command.tooltip.not_in_claim");
+    private static final MutableComponent TEXT_SHOW_AREAS = Component.translatableWithFallback("gui.workers.command.text.show_areas", "Show Areas");
+    private static final MutableComponent TOOLTIP_SHOW_AREAS = Component.translatableWithFallback("gui.workers.command.tooltip.show_areas", "Shows or hides the work areas");
     @Override
     public Component getToolTipName() {
         return Component.translatable("gui.workers.command.tooltip.workers");
@@ -74,6 +77,7 @@ public class WorkerCommandScreen implements ICommandCategory {
         final int r4 = y + 10;
         final int r5 = r4 + rH;
         final int r6 = r5 + rH; // Building row
+        final int r7 = r6 + rH; // Show areas row
 
         // ── Left column (5 buttons) ───────────────────────────────────────────
         addButton(screen, colLeft, r1, TEXT_PLACE_FIELD,      TOOLTIP_PLACE_FIELD,      WorkAreaTypes.CROPAREA);
@@ -91,6 +95,12 @@ public class WorkerCommandScreen implements ICommandCategory {
 
         // ── Building centered below both columns ──────────────────────────────
         addButton(screen, colCenter, r6, TEXT_PLACE_BUILDING, null, WorkAreaTypes.BUILDING);
+
+        // ── Show areas, only for this client ──────────────────────────────────
+        RecruitsCheckBox showAreas = new RecruitsCheckBox(colCenter, r7, 90, 20, TEXT_SHOW_AREAS, WorkersClientManager.showAreas,
+                selected -> WorkersClientManager.showAreas = selected);
+        showAreas.setTooltip(Tooltip.create(TOOLTIP_SHOW_AREAS));
+        screen.addRenderableWidget(showAreas);
     }
 
     private void addButton(CommandScreen screen, int bx, int by,
@@ -136,4 +146,4 @@ public class WorkerCommandScreen implements ICommandCategory {
 
         return entity instanceof Container || blockState.getBlock() instanceof ChestBlock;
     }
-}
+}

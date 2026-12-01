@@ -1,5 +1,6 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.WorkersMain;
 import com.talhanation.workers.entities.LumberjackEntity;
 import com.talhanation.workers.entities.workarea.LumberArea;
@@ -60,6 +61,9 @@ public class LumberjackWorkGoal extends Goal {
         return false;
     }
 
+    /** The next choice of a work area takes the nearest one (see {@link AbstractWorkerEntity#takeNearestAreaPick}). */
+    private boolean pickNearest;
+
     @Override
     public void start() {
         super.start();
@@ -67,10 +71,18 @@ public class LumberjackWorkGoal extends Goal {
         // Only claim the working state when idle. If the owner issued a command
         // (follow/hold/...), the state is no longer 0 and must not be overridden.
         if(lumberjack.getFollowState() == 0) lumberjack.setFollowState(6); //Working
+        // a new start of the work (morning, sent to work again): the nearest work area first
+        if (lumberjack.takeNearestAreaPick()) {
+            if (lumberjack.currentLumberArea != null) lumberjack.currentLumberArea.setBeingWorkedOn(false);
+            lumberjack.currentLumberArea = null;
+            pickNearest = true;
+        }
         setState(State.SELECT_WORK_AREA);
     }
 
     boolean workDone;
+    /** {@link LumberArea#getAreaChanges()} of the current area when he took it. */
+    private int seenAreaChanges;
 
     @Override
     public void tick() {
@@ -78,6 +90,15 @@ public class LumberjackWorkGoal extends Goal {
         if(this.lumberjack.getCommandSenderWorld().isClientSide()) return;
         if(state == null) return;
         if(blockPos != null) this.lumberjack.getLookControl().setLookAt(blockPos.getCenter());
+
+        // the area was moved, rotated or resized: the trees of the old box are dropped, he walks to the new one
+        if(state != State.SELECT_WORK_AREA && lumberjack.currentLumberArea != null && lumberjack.currentLumberArea.getAreaChanges() != seenAreaChanges){
+            this.seenAreaChanges = lumberjack.currentLumberArea.getAreaChanges();
+            if(currentTree != null) currentTree.setInWork(false);
+            this.blockPos = null;
+            setState(State.MOVE_TO_WORK_AREA);
+            return;
+        }
 
         if(state == State.WOOD_CUTTING){
             if(this.breakBlocks(currentTree.getStackToBreak())) return;
@@ -93,6 +114,10 @@ public class LumberjackWorkGoal extends Goal {
                 if(lumberjack.currentLumberArea != null) setState(State.MOVE_TO_WORK_AREA);
 
                 List<LumberArea> areas = getAvailableWorkAreasByPriority((ServerLevel) lumberjack.getCommandSenderWorld(), lumberjack, lumberjack.currentLumberArea);
+                if (pickNearest) {
+                    pickNearest = false;
+                    AbstractWorkerEntity.sortNearestFree(areas, lumberjack);
+                }
 
                 if (!areas.isEmpty()) {
                     lumberjack.currentLumberArea = areas.get(0);
@@ -102,6 +127,7 @@ public class LumberjackWorkGoal extends Goal {
 
                 lumberjack.currentLumberArea.setBeingWorkedOn(true);
                 this.lumberjack.currentLumberArea.setTime(0);
+                this.seenAreaChanges = lumberjack.currentLumberArea.getAreaChanges();
                 workDone = false;
                 setState(State.MOVE_TO_WORK_AREA);
             }
@@ -433,11 +459,8 @@ public class LumberjackWorkGoal extends Goal {
     private boolean isBoneMealTarget(BlockPos pos){
         BlockState state = lumberjack.getCommandSenderWorld().getBlockState(pos);
 
-        if(state.getBlock() instanceof SaplingBlock) return true;
-
-        return WorkersMain.isDynamicTreesInstalled
-                && DynamicTrees.isDynamicTreesRootySoil(state.getBlock())
-                && !DynamicTrees.hasMaxFertility(state);
+        // only saplings: bone meal on the rooty soil of Dynamic Trees would keep the tree growing forever
+        return state.getBlock() instanceof SaplingBlock;
     }
 
     public boolean plantSaplings(Stack<BlockPos> positions){
@@ -520,7 +543,7 @@ public class LumberjackWorkGoal extends Goal {
     }
 
     public static List<LumberArea> getAvailableWorkAreasByPriority(ServerLevel level, LumberjackEntity lumberjack, @Nullable LumberArea currentArea) {
-        List<LumberArea> list = lumberjack.findWorkAreas(LumberArea.class, 64);
+        List<LumberArea> list = lumberjack.findWorkAreas(LumberArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
         Map<LumberArea, Integer> priorityMap = new HashMap<>();
 
@@ -591,4 +614,4 @@ public class LumberjackWorkGoal extends Goal {
         ERROR
 
     }
-}
+}

@@ -134,6 +134,9 @@ public class StructureManager {
             try { Files.createDirectories(scanRoot); } catch (IOException e) { e.printStackTrace(); return; }
         }
 
+        // the defaults of the mod file, new versions included (the same as the server does with its folder)
+        if (com.talhanation.workers.world.template.TemplateIndex.syncDefaults(scanRoot)) return;
+
         if (containsNbt(scanRoot)) return;
 
         String folderPrefix = "structures";

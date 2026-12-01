@@ -122,6 +122,19 @@ public class MiningArea extends AbstractWorkAreaEntity {
         return new AABB(start, end);
     }
 
+    /**
+     * The area stands in a build area: it is part of a building that is scanned or not built yet (the entrance of
+     * a mine), not work. A finished build area is removed, then the area can be worked.
+     */
+    public boolean isInBuildArea() {
+        Vec3 center = Vec3.atCenterOf(this.getOnPos());
+        for (BuildArea buildArea : this.getCommandSenderWorld().getEntitiesOfClass(BuildArea.class, new AABB(this.getOnPos()).inflate(64))) {
+            if (buildArea.isRemoved()) continue;
+            if (buildArea.getArea().inflate(1).contains(center)) return true;
+        }
+        return false;
+    }
+
     public boolean isStairs() {
         MiningMode mode = getMode();
         return mode == MiningMode.STAIRS_DOWN || mode == MiningMode.STAIRS_UP;
@@ -196,6 +209,14 @@ public class MiningArea extends AbstractWorkAreaEntity {
         this.setTime(0);
     }
 
+    @Override
+    protected void onAreaChanged() {
+        // the time stays: the screens raise it after a move so the area is taken next
+        this.stackToBreak.clear();
+        this.stackToPlace.clear();
+        this.setDone(false);
+    }
+
     public void scanBreakArea() {
         // Always recompute: facing/size/mode/position can all change at runtime,
         // and a cached box would leave stairs (and custom) scanning the old shape.
@@ -268,6 +289,8 @@ public class MiningArea extends AbstractWorkAreaEntity {
     }
 
     public boolean shouldIgnore(BlockState state){
+        // the torches the miner placed himself
+        if (state.is(Blocks.TORCH) || state.is(Blocks.WALL_TORCH)) return true;
         ResourceLocation id = ForgeRegistries.BLOCKS.getKey(state.getBlock());
         if(id == null) return false;
         return WorkersServerConfig.MinerIgnore.get().contains(id.toString());
@@ -425,4 +448,4 @@ public class MiningArea extends AbstractWorkAreaEntity {
 
 
     }
-}
+}

@@ -95,6 +95,14 @@ public class DynamicTrees {
         return false;
     }
 
+    public static boolean isDynamicTreesSapling(Block block) {
+        String id = block.getDescriptionId();
+        if (id.contains("dynamictrees")) {
+            return id.contains("sapling");
+        }
+        return false;
+    }
+
     public static int getSoilFertility(BlockState state) {
         for (Property<?> property : state.getProperties()) {
             if (property.getName().equals("fertility")) {
@@ -111,7 +119,50 @@ public class DynamicTrees {
         return getSoilFertility(state) >= MAX_FERTILITY;
     }
 
+    /**
+     * The wood of the tree: the sum of radius² of its branch blocks (Dynamic Trees drops logs by this volume, a
+     * full log block is radius 8). A thick trunk counts much more than many thin twigs.
+     */
+    public static int woodVolume(List<BlockPos> branchPositions, Level level) {
+        int volume = 0;
+        for (BlockPos pos : branchPositions) {
+            int radius = getDynamicTreeRadius(level.getBlockState(pos));
+            volume += radius * radius;
+        }
+        return volume;
+    }
+
+    /** The rooty soil under the lowest branch block (1 or 2 below), null if there is none. */
+    @Nullable
+    public static BlockPos rootySoil(List<BlockPos> branchPositions, Level level) {
+        BlockPos base = null;
+        for (BlockPos pos : branchPositions) {
+            if (base == null || pos.getY() < base.getY()) base = pos;
+        }
+        if (base == null) return null;
+        for (int dy = 1; dy <= 2; dy++) {
+            BlockPos below = base.below(dy);
+            if (isDynamicTreesRootySoil(level.getBlockState(below).getBlock())) return below;
+        }
+        return null;
+    }
+
+    /**
+     * A Dynamic Trees tree is grown when its rooty soil has no fertility left: the tree uses it up while it grows
+     * and stops growing at 0 (bone meal on the soil would give it more). Without rooty soil under the trunk (a tree
+     * of an addon, a tree on another soil) the size decides: thick trunk or tall tree.
+     */
     public static boolean isGrownDynamicTree(List<BlockPos> branchPositions, Level level) {
+        BlockPos base = null;
+        for (BlockPos pos : branchPositions) {
+            if (base == null || pos.getY() < base.getY()) base = pos;
+        }
+        if (base != null) {
+            for (int dy = 1; dy <= 2; dy++) {
+                BlockState below = level.getBlockState(base.below(dy));
+                if (isDynamicTreesRootySoil(below.getBlock())) return getSoilFertility(below) <= 0;
+            }
+        }
         int grownRadiusCount = 0;
         int minY = Integer.MAX_VALUE;
         int maxY = Integer.MIN_VALUE;
@@ -155,4 +206,4 @@ public class DynamicTrees {
 
         return new GameProfile(ownerUUID, ownerName);
     }
-}
+}

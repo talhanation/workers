@@ -19,13 +19,20 @@ public enum BuildingType {
     STORAGE("storage", "workers:storagearea"),
     KITCHEN("kitchen", "workers:kitchenarea"),
     WORKSHOP("workshop", "workers:workshoparea"),
+    // a job site block for a villager (composter, lectern, smithing table ...), detected by the block
+    VILLAGER_WORK("villager_work", null),
+    // the middle of the claim: town hall or village center, its chest becomes the treasury; only by file name
+    TOWN_HALL("town_hall", null),
     // infrastructure: only by file name
     ROAD("road", null),
-    WALL_BASIC("wall_basic", null),
-    WALL_STRAIGHT("wall_straight", null),
+    // the wall, in levels (see WallLevel): "<material>_wall_base_<n>" ... a straight piece of 4x4
+    WALL_BASE("wall_base", null),
+    // an L of 4x4 where the wall turns around the outside of the claim
     WALL_CORNER("wall_corner", null),
-    GATE_BASIC("gate_basic", null),
-    GATE_EXTENDED("gate_extended", null);
+    // where the claim goes in: joins the walls of two neighbour chunks at the corner of a third one
+    WALL_INNER("wall_inner", null),
+    // a whole chunk side, 16 blocks
+    GATE("gate", null);
 
     private final String key;
     @Nullable
@@ -46,6 +53,11 @@ public enum BuildingType {
         return workArea;
     }
 
+    /** A piece of the wall or a gate: its templates come in levels ({@link WallLevel}). */
+    public boolean isWall() {
+        return this == WALL_BASE || this == WALL_CORNER || this == WALL_INNER || this == GATE;
+    }
+
     /** Wall pieces, gates and roads are placed on a grid and need an exact footprint. */
     public boolean isInfrastructure() {
         return this.ordinal() >= ROAD.ordinal();
@@ -58,19 +70,35 @@ public enum BuildingType {
     }
 
     /**
-     * Type from the file name, without the biome prefix ("plains_wall_corner_2" -> WALL_CORNER).
+     * Whether a file name fits the type by its name only (the list of the Governor screen): the keyword of
+     * {@link #fromFileName}, else the key of the type in the name ("plains_farm_2" -> FARM). The content is
+     * checked later on the server.
+     */
+    public boolean matchesFileName(String name) {
+        BuildingType byName = fromFileName(name);
+        if (byName != null) return byName == this;
+        return name.toLowerCase(java.util.Locale.ROOT).contains(key);
+    }
+
+    /**
+     * Type from the file name, without the biome prefix ("plains_stone_wall_corner_2" -> WALL_CORNER).
      * The more specific keywords are checked first. Null = decide by content.
      */
     @Nullable
     public static BuildingType fromFileName(String name) {
         String n = name.toLowerCase(java.util.Locale.ROOT);
-        if (n.contains("gate_extended") || n.contains("gate_ext")) return GATE_EXTENDED;
-        if (n.contains("gate")) return GATE_BASIC;
-        if (n.contains("wall_corner") || n.contains("corner")) return WALL_CORNER;
-        if (n.contains("wall_straight") || n.contains("wall_chunk")) return WALL_STRAIGHT;
-        if (n.contains("wall_basic") || n.contains("wall")) return WALL_BASIC;
+        if (n.contains("town_hall") || n.contains("townhall") || n.contains("village_center") || n.contains("village_centre")) return TOWN_HALL;
+        // the wall in levels: "plains_wooden_gate_0", "plains_wooden_wall_inner_0" (also "wall_corner_inner"),
+        // "plains_wooden_wall_corner_0", "plains_wooden_wall_base_0"; the level is read by WallLevel
+        if (n.contains("gate")) return GATE;
+        if (n.contains("wall")) {
+            if (n.contains("inner")) return WALL_INNER;
+            if (n.contains("corner")) return WALL_CORNER;
+            return WALL_BASE;
+        }
         if (n.contains("road") || n.contains("path")) return ROAD;
         if (n.contains("villager_house")) return VILLAGER_HOUSE;
+        if (n.contains("villager_work")) return VILLAGER_WORK;
         if (n.contains("worker_house")) return WORKER_HOUSE;
         return null;
     }

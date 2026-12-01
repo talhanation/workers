@@ -3,6 +3,7 @@ package com.talhanation.workers.entities.ai;
 import com.mojang.authlib.GameProfile;
 import com.talhanation.workers.WorkersMain;
 import com.talhanation.workers.compat.FarmersDelight;
+import com.talhanation.workers.compat.WaterBuckets;
 import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.FarmerEntity;
 import com.talhanation.workers.entities.workarea.CropArea;
@@ -13,6 +14,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.ai.goal.Goal;
@@ -48,6 +50,14 @@ public class FarmerWorkGoal extends Goal {
             java.util.UUID.fromString("c2e5a7d3-9f1b-4e6a-8c0d-2f3e4a5b6c70"), "WorkerFarmerPick"
     );
     public List<NeededItem> neededItems = new ArrayList<>();
+    /** Water source where the farmer fills his empty bucket, and how long he tries to get there. */
+    @Nullable
+    private BlockPos waterPos;
+    private int waterTimer;
+    private static final int WATER_SEARCH_RADIUS = 24;
+    private static final int WATER_TIMEOUT = 120;
+    /** {@link CropArea#getAreaChanges()} of the current area when he took it. */
+    private int seenAreaChanges;
     public FarmerWorkGoal(FarmerEntity farmer) {
         this.farmer = farmer;
         setFlags(EnumSet.of(Flag.LOOK, Flag.MOVE));
@@ -66,10 +76,19 @@ public class FarmerWorkGoal extends Goal {
         return false;
     }
 
+    /** The next choice of a work area takes the nearest one (see {@link AbstractWorkerEntity#takeNearestAreaPick}). */
+    private boolean pickNearest;
+
     @Override
     public void start() {
         super.start();
         if(farmer.getFollowState() == 0) farmer.setFollowState(6); //Working
+        // a new start of the work (morning, sent to work again): the nearest work area first
+        if (farmer.takeNearestAreaPick()) {
+            if (farmer.currentCropArea != null) farmer.currentCropArea.setBeingWorkedOn(false);
+            farmer.currentCropArea = null;
+            pickNearest = true;
+        }
         setState(State.SELECT_WORK_AREA);
     }
     boolean workDone;
@@ -90,16 +109,29 @@ public class FarmerWorkGoal extends Goal {
             return;
         }
 
+        // the area was moved, rotated or resized: the positions of the old box are dropped, he walks to the new one
+        if(state != State.SELECT_WORK_AREA && this.farmer.currentCropArea.getAreaChanges() != seenAreaChanges){
+            this.seenAreaChanges = this.farmer.currentCropArea.getAreaChanges();
+            this.blockPos = null;
+            this.waterPos = null;
+            setState(State.MOVE_TO_WORK_AREA);
+            return;
+        }
+
         if(blockPos != null && moveToPosition(blockPos, 20)) return;
 
         switch(state){
             case SELECT_WORK_AREA -> {
                 if(this.farmer.currentCropArea != null) setState(State.MOVE_TO_WORK_AREA);
 
-                if(++cooldown < farmer.getRandom().nextInt(300)) return;
+                if(!pickNearest && ++cooldown < farmer.getRandom().nextInt(300)) return;
                 this.cooldown = 0;
 
                 List<CropArea> areas = getAvailableWorkAreasByPriority((ServerLevel) farmer.getCommandSenderWorld(), farmer, this.farmer.currentCropArea);
+                if (pickNearest) {
+                    pickNearest = false;
+                    AbstractWorkerEntity.sortNearestFree(areas, farmer);
+                }
 
                 if (!areas.isEmpty()) {
                     this.farmer.currentCropArea = areas.get(0);
@@ -109,6 +141,7 @@ public class FarmerWorkGoal extends Goal {
 
                 this.farmer.currentCropArea.setBeingWorkedOn(true);
                 this.farmer.currentCropArea.setTime(0);
+                this.seenAreaChanges = this.farmer.currentCropArea.getAreaChanges();
                 this.workDone = false;
                 setState(State.MOVE_TO_WORK_AREA);
             }
@@ -201,17 +234,42 @@ public class FarmerWorkGoal extends Goal {
 
                     ItemStack itemStack = farmer.getMatchingItem(item -> farmer.isBucketWithWater(item));
                     if(itemStack == null){
-                        farmer.addNeededItem(new NeededItem(item -> farmer.isBucketWithWater(item),  1, true));
+                        // an empty bucket is filled at the next water, so an empty bucket is enough
+                        if(farmer.getMatchingItem(WaterBuckets::isEmpty) != null){
+                            this.waterPos = this.findWaterSource();
+                            if(this.waterPos != null){
+                                this.waterTimer = 0;
+                                this.blockPos = null;
+                                setState(State.FILL_BUCKET);
+                                return;
+                            }
+                            farmer.addNeededItem(new NeededItem(item -> farmer.isBucketWithWater(item),  1, true));
+                            return;
+                        }
+                        farmer.addNeededItem(new NeededItem(WaterBuckets::isBucket,  1, true));
                         return;
                     }
-                    else if(itemStack.getItem() instanceof BucketItem bucketItem){
+                    else{
                         farmer.switchMainHandItem(item -> farmer.isBucketWithWater(item));
-
-                        bucketItem.emptyContents(null,  farmer.getCommandSenderWorld(), this.farmer.currentCropArea.getWaterPosCenter(), null);
+                        // poured out: the bucket is empty now and gets filled again at the water next time
+                        this.pourWater(this.farmer.currentCropArea.getWaterPosCenter());
                     }
                 }
 
                 setState(State.PREPARE_PLOWING);
+            }
+            case FILL_BUCKET -> {
+                if(this.waterPos == null || ++this.waterTimer > WATER_TIMEOUT){
+                    this.waterPos = null;
+                    setState(State.PREPARE_PLOWING);
+                    return;
+                }
+                if(this.moveToPosition(this.waterPos, 3)) return;
+
+                boolean filled = this.fillBucket(this.waterPos);
+                this.waterPos = null;
+                // filled: back to the field center, else this round without water
+                setState(filled ? State.PREPARE_WATER_SPOT : State.PREPARE_PLOWING);
             }
 
             case PREPARE_PLOWING -> {
@@ -580,7 +638,7 @@ public class FarmerWorkGoal extends Goal {
     }
 
     public static List<CropArea> getAvailableWorkAreasByPriority(ServerLevel level, FarmerEntity farmer, @Nullable CropArea currentArea) {
-        List<CropArea> list = farmer.findWorkAreas(CropArea.class, 64);
+        List<CropArea> list = farmer.findWorkAreas(CropArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
         Map<CropArea, Integer> priorityMap = new HashMap<>();
 
@@ -614,6 +672,81 @@ public class FarmerWorkGoal extends Goal {
 
 
 
+    /** Source blocks a water needs to be taken from: more than 3, a pond or a river, not the water of a field. */
+    private static final int MIN_SOURCE_BLOCKS = 4;
+
+    /** The nearest water source around the field with air above, in a water of {@link #MIN_SOURCE_BLOCKS}; null if none. */
+    @Nullable
+    private BlockPos findWaterSource() {
+        Level level = farmer.getCommandSenderWorld();
+        BlockPos center = this.farmer.currentCropArea.getWaterPosCenter();
+        return BlockPos.findClosestMatch(center, WATER_SEARCH_RADIUS, 6, pos -> isWaterSource(level, pos)
+                && level.getBlockState(pos.above()).isAir() && sourceBlocks(level, pos) >= MIN_SOURCE_BLOCKS).orElse(null);
+    }
+
+    private static boolean isWaterSource(Level level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        return state.is(Blocks.WATER) && state.getFluidState().isSource() && state.getFluidState().is(FluidTags.WATER);
+    }
+
+    /** Connected water sources at the height of the block (4 neighbours), counted up to {@link #MIN_SOURCE_BLOCKS}. */
+    private static int sourceBlocks(Level level, BlockPos start) {
+        Set<BlockPos> seen = new HashSet<>();
+        Deque<BlockPos> queue = new ArrayDeque<>();
+        seen.add(start);
+        queue.add(start);
+        while (!queue.isEmpty() && seen.size() < MIN_SOURCE_BLOCKS) {
+            BlockPos pos = queue.poll();
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                BlockPos next = pos.relative(side);
+                if (seen.contains(next) || !level.isLoaded(next) || !isWaterSource(level, next)) continue;
+                seen.add(next);
+                queue.add(next);
+            }
+        }
+        return seen.size();
+    }
+
+    /** Fills one empty bucket (vanilla or of a mod, e.g. the Wooden Bucket) at the water source, like a player. */
+    private boolean fillBucket(BlockPos pos) {
+        Level level = farmer.getCommandSenderWorld();
+        if (Math.abs(farmer.getY() - pos.getY()) > 3) return false;
+        BlockState state = level.getBlockState(pos);
+        if (!state.is(Blocks.WATER) || !(state.getBlock() instanceof BucketPickup pickup)) return false;
+        ItemStack bucket = farmer.getMatchingItem(WaterBuckets::isEmpty);
+        if (bucket == null) return false;
+        ItemStack filled = WaterBuckets.filled(bucket);
+        if (filled.isEmpty()) return false;
+
+        // takes the water like a player does (a source of 2 and more comes back)
+        if (pickup.pickupBlock(level, pos, state).isEmpty()) return false;
+        bucket.shrink(1);
+        farmer.getInventory().setChanged();
+        ItemStack rest = farmer.addItem(filled);
+        if (!rest.isEmpty()) farmer.spawnAtLocation(rest);
+        farmer.swing(InteractionHand.MAIN_HAND);
+        level.playSound(null, pos, SoundEvents.BUCKET_FILL, SoundSource.NEUTRAL, 1.0F, 1.0F);
+        return true;
+    }
+
+    /** Pours a full bucket into the middle of the field; the bucket is empty afterwards. */
+    private void pourWater(BlockPos pos) {
+        Level level = farmer.getCommandSenderWorld();
+        if (level.dimensionType().ultraWarm() || !level.getBlockState(pos).isAir()) return;
+        ItemStack bucket = farmer.getMatchingItem(WaterBuckets::isFull);
+        if (bucket == null) return;
+        ItemStack empty = WaterBuckets.emptied(bucket);
+        if (empty.isEmpty()) return;
+
+        level.setBlock(pos, Blocks.WATER.defaultBlockState(), Block.UPDATE_ALL_IMMEDIATE);
+        bucket.shrink(1);
+        farmer.getInventory().setChanged();
+        ItemStack rest = farmer.addItem(empty);
+        if (!rest.isEmpty()) farmer.spawnAtLocation(rest);
+        farmer.swing(InteractionHand.MAIN_HAND);
+        level.playSound(null, pos, SoundEvents.BUCKET_EMPTY, SoundSource.NEUTRAL, 1.0F, 1.0F);
+    }
+
     public boolean moveToPosition(BlockPos pos, int threshold){
         if(pos == null){
             return false;
@@ -643,6 +776,7 @@ public class FarmerWorkGoal extends Goal {
         PREPARE_BREAK_BLOCKS,
         BREAK_BLOCKS,
         PREPARE_WATER_SPOT,
+        FILL_BUCKET,
         PREPARE_PLOWING,
         PLOWING,
         PREPARE_PLANT_SEEDS,
@@ -651,4 +785,4 @@ public class FarmerWorkGoal extends Goal {
         ERROR
 
     }
-}
+}

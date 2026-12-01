@@ -45,6 +45,12 @@ public class LumberArea extends AbstractWorkAreaEntity {
         super(type, level);
     }
 
+    @Override
+    protected void onAreaChanged() {
+        // the trees of the old box: scanned again in the new one
+        this.stackOfTrees.clear();
+    }
+
     protected void defineSynchedData() {
         super.defineSynchedData();
         this.entityData.define(SAPLING_STACK, ItemStack.EMPTY);
@@ -63,6 +69,7 @@ public class LumberArea extends AbstractWorkAreaEntity {
         this.setReplant(tag.getBoolean("replantTrees"));
         this.setStripLogs(tag.getBoolean("stripLogs"));
         this.setShearLeaves(tag.getBoolean("shearLeaves"));
+        this.dtGrowth = tag.getCompound("dtGrowth");
     }
 
     @Override
@@ -74,6 +81,58 @@ public class LumberArea extends AbstractWorkAreaEntity {
         tag.putBoolean("replantTrees", getReplant());
         tag.putBoolean("shearLeaves", getShearLeaves());
         tag.putBoolean("stripLogs", getStripLogs());
+        tag.put("dtGrowth", this.dtGrowth);
+    }
+
+    // ── Dynamic Trees: when to fell for the most wood in the least time ──────────────────────────────
+
+    /** Per tree (its rooty soil): first seen (ticks), wood volume and time of the last measuring. */
+    private CompoundTag dtGrowth = new CompoundTag();
+    /** Trees seen in the scan running now. */
+    private final Set<String> dtSeen = new HashSet<>();
+    /** Growth is measured over at least this many ticks (half a day): shorter is too noisy. */
+    private static final long GROWTH_INTERVAL = 12000L;
+    /** A tree smaller than this (radius² sum) is never felled: a sapling, almost no wood. */
+    private static final int MIN_VOLUME = 64;
+    /** A tree seen the first time with this much wood is felled at once (it grew without us, the wood is free). */
+    private static final int FOUND_VOLUME = 256;
+
+    /**
+     * Fell when the tree now grows slower than it grew on average since it was planted: from then on a new tree
+     * in its place brings more wood per day than this one (the classic rule for the best rotation of a forest:
+     * the mean growth is highest). Also when it stopped growing (rooty soil without fertility).
+     */
+    private boolean readyToFell(List<BlockPos> branches) {
+        Level level = this.getCommandSenderWorld();
+        BlockPos rooty = DynamicTrees.rootySoil(branches, level);
+        // no rooty soil (addon tree, other soil): the size rule as before
+        if (rooty == null) return DynamicTrees.isGrownDynamicTree(branches, level);
+        if (DynamicTrees.getSoilFertility(level.getBlockState(rooty)) <= 0) return true;
+
+        int volume = DynamicTrees.woodVolume(branches, level);
+        long now = level.getGameTime();
+        String key = Long.toString(rooty.asLong());
+        dtSeen.add(key);
+        // smaller than last time: another tree in the place (or cut back), it starts anew
+        if (dtGrowth.contains(key) && volume < dtGrowth.getCompound(key).getInt("volume")) dtGrowth.remove(key);
+        if (!dtGrowth.contains(key)) {
+            CompoundTag entry = new CompoundTag();
+            entry.putLong("seen", now);
+            entry.putLong("time", now);
+            entry.putInt("volume", volume);
+            dtGrowth.put(key, entry);
+            return volume >= FOUND_VOLUME;
+        }
+        CompoundTag entry = dtGrowth.getCompound(key);
+        long last = entry.getLong("time");
+        if (now - last < GROWTH_INTERVAL) return false;
+        long age = Math.max(1L, now - entry.getLong("seen"));
+        double average = (double) volume / age;
+        double recent = (double) (volume - entry.getInt("volume")) / (now - last);
+        entry.putLong("time", now);
+        entry.putInt("volume", volume);
+        dtGrowth.put(key, entry);
+        return volume >= MIN_VOLUME && recent <= average;
     }
 
     public Item getRenderItem(){
@@ -119,17 +178,15 @@ public class LumberArea extends AbstractWorkAreaEntity {
             if (isSapling(state)) {
                 this.stackToBoneMeal.push(pos.immutable());
             }
-            else if (WorkersMain.isDynamicTreesInstalled
-                    && DynamicTrees.isDynamicTreesRootySoil(state.getBlock())
-                    && !DynamicTrees.hasMaxFertility(state)) {
-                this.stackToBoneMeal.push(pos.immutable());
-            }
+            // no bone meal on the rooty soil of Dynamic Trees: it gives the tree fertility again, the tree would
+            // never stop growing and never count as grown (see DynamicTrees.isGrownDynamicTree)
         });
     }
 
     public void scanForTrees() {
         Set<BlockPos> visited = new HashSet<>();
         if (area == null) this.area = getArea();
+        this.dtSeen.clear();
 
         BlockPos.betweenClosedStream(area).forEach(pos -> {
             BlockState state = this.getCommandSenderWorld().getBlockState(pos);
@@ -142,7 +199,7 @@ public class LumberArea extends AbstractWorkAreaEntity {
                 if (isDT) {
                     scanDynamicTree(this.getCommandSenderWorld(), pos.immutable(), visited, tempTree);
 
-                    if (!DynamicTrees.isGrownDynamicTree(new ArrayList<>(tempTree.getStackToBreak()), this.getCommandSenderWorld())) return;
+                    if (!readyToFell(new ArrayList<>(tempTree.getStackToBreak()))) return;
 
                     // Nur den Basisblock (oder Rooty Soil darunter) in den finalen Stack
                     BlockPos baseBlock = getBaseBlockForDynamicTree(tempTree.getStackToBreak(), this.getCommandSenderWorld());
@@ -176,6 +233,10 @@ public class LumberArea extends AbstractWorkAreaEntity {
                 }
             }
         });
+        // trees that are gone (felled, burnt): their record goes, a new tree in the place starts a new one
+        for (String key : new ArrayList<>(dtGrowth.getAllKeys())) {
+            if (!dtSeen.contains(key)) dtGrowth.remove(key);
+        }
     }
 
     private void scanDynamicTree(Level level, BlockPos start, Set<BlockPos> visited, Tree tree) {
@@ -429,4 +490,4 @@ public class LumberArea extends AbstractWorkAreaEntity {
     public boolean getStripLogs(){
         return entityData.get(STRIP_LOGS);
     }
-}
+}

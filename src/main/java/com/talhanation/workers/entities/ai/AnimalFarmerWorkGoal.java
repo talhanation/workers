@@ -1,5 +1,6 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.AnimalFarmerEntity;
 import com.talhanation.workers.entities.workarea.AnimalPenArea;
 import com.talhanation.workers.world.NeededItem;
@@ -37,6 +38,8 @@ public class AnimalFarmerWorkGoal extends Goal {
     public List<NeededItem> neededItems = new ArrayList<>();
     public int time;
     public int moveTime;
+    /** {@link AnimalPenArea#getAreaChanges()} of the current pen when he took it. */
+    private int seenAreaChanges;
     public boolean isHolding;
 
     // Gathering: animals of the pen's type are brought into the pen with leads from the inventory, one lead per
@@ -73,12 +76,21 @@ public class AnimalFarmerWorkGoal extends Goal {
         }
         return false;
     }
+    /** The next choice of a work area takes the nearest one (see {@link AbstractWorkerEntity#takeNearestAreaPick}). */
+    private boolean pickNearest;
+
     @Override
     public void start() {
         super.start();
         if(this.animalFarmerEntity.getCommandSenderWorld().isClientSide()) return;
         animalFarmerEntity.setAggroState(3);
         if(animalFarmerEntity.getFollowState() == 0) animalFarmerEntity.setFollowState(6); //Working
+        // a new start of the work (morning, sent to work again): the nearest work area first
+        if (animalFarmerEntity.takeNearestAreaPick()) {
+            if (animalFarmerEntity.currentAnimalPen != null) animalFarmerEntity.currentAnimalPen.setBeingWorkedOn(false);
+            animalFarmerEntity.currentAnimalPen = null;
+            pickNearest = true;
+        }
         setState(State.SELECT_WORK_AREA);
     }
 
@@ -102,11 +114,23 @@ public class AnimalFarmerWorkGoal extends Goal {
         if(this.isAnimalLeftBehind()) this.animalFarmerEntity.getNavigation().stop();
         if(this.animalFarmerEntity.tickCount % 20 != 0) return;
 
+        // the pen was moved, rotated or resized: he walks to the new one, led animals come along
+        if(state != State.SELECT_WORK_AREA && this.animalFarmerEntity.currentAnimalPen != null && this.animalFarmerEntity.currentAnimalPen.getAreaChanges() != seenAreaChanges){
+            this.seenAreaChanges = this.animalFarmerEntity.currentAnimalPen.getAreaChanges();
+            this.animal = null;
+            setState(State.MOVE_TO_WORK_AREA);
+            return;
+        }
+
         switch(state){
             case SELECT_WORK_AREA ->{
                 if(this.animalFarmerEntity.currentAnimalPen != null) setState(State.MOVE_TO_WORK_AREA);
 
                 List<AnimalPenArea> areas = getAvailableWorkAreasByPriority((ServerLevel) animalFarmerEntity.getCommandSenderWorld(), animalFarmerEntity, animalFarmerEntity.currentAnimalPen);
+                if (pickNearest) {
+                    pickNearest = false;
+                    AbstractWorkerEntity.sortNearestFree(areas, animalFarmerEntity);
+                }
 
                 if (!areas.isEmpty()) {
                     this.animalFarmerEntity.currentAnimalPen = areas.get(0);
@@ -117,6 +141,7 @@ public class AnimalFarmerWorkGoal extends Goal {
                 this.animalFarmerEntity.currentAnimalPen.setBeingWorkedOn(true);
                 this.animalFarmerEntity.currentAnimalPen.setTime(0);
                 this.animalType = this.animalFarmerEntity.currentAnimalPen.getAnimalType();
+                this.seenAreaChanges = this.animalFarmerEntity.currentAnimalPen.getAreaChanges();
 
 
                 setState(State.MOVE_TO_WORK_AREA);
@@ -688,7 +713,7 @@ public class AnimalFarmerWorkGoal extends Goal {
     }
 
     public static List<AnimalPenArea> getAvailableWorkAreasByPriority(ServerLevel level, AnimalFarmerEntity animalFarmerEntity, @Nullable AnimalPenArea currentArea) {
-        List<AnimalPenArea> list = animalFarmerEntity.findWorkAreas(AnimalPenArea.class, 64);
+        List<AnimalPenArea> list = animalFarmerEntity.findWorkAreas(AnimalPenArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
         Map<AnimalPenArea, Integer> priorityMap = new HashMap<>();
 
@@ -755,4 +780,4 @@ public class AnimalFarmerWorkGoal extends Goal {
         ERROR;
 
     }
-}
+}

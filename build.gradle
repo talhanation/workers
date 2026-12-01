@@ -36,7 +36,7 @@ mixin{
     overwriteErrorLevel = 'error'
 }
 
-version = '2.1.0'
+version = '2.2.0'
 
 group = 'com.talhanation.workers'
 archivesBaseName = 'workers-1.20.1'
@@ -110,6 +110,8 @@ repositories {
         url = 'https://maven.maxhenkel.de/repository/public'
     }
     mavenLocal()
+    // local jars, e.g. a Recruits build that is not released yet
+    flatDir { dirs 'libs' }
     maven {
 
         url "https://www.cursemaven.com"
@@ -124,7 +126,13 @@ dependencies {
 
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
 
-    implementation fg.deobf("curse.maven:recruits-523860:8253342")
+    // The Governor module (compat/governor) needs the Governor API of Recruits 1.16.0.
+    // Until it is released: build Recruits and copy the jar to libs/recruits-1.16.0.jar.
+    if (file('libs/recruits-1.16.0.jar').exists()) {
+        implementation fg.deobf("local:recruits:1.16.0")
+    } else {
+        implementation fg.deobf("curse.maven:recruits-523860:8253342")
+    }
 
     implementation fg.deobf("curse.maven:dynamictrees-252818:8227003")
     implementation fg.deobf("curse.maven:architectury-api-419699:5137938")

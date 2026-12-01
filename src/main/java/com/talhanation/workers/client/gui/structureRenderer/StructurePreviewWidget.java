@@ -58,9 +58,13 @@ public class StructurePreviewWidget extends AbstractWidget {
         this.areaY = areaY;
     }
 
+    /** Where the scan has water: drawn by {@link FluidPreview}, the block renderer draws none. */
+    private java.util.Set<BlockPos> fluids = new java.util.HashSet<>();
+
     public void setStructure(List<ScannedBlock> structure, CompoundTag structureNBT) {
         this.structureNBT = structureNBT;
         this.structure = structure;
+        this.fluids = structure == null ? new java.util.HashSet<>() : FluidPreview.positions(structure);
     }
 
     @Override
@@ -147,6 +151,8 @@ public class StructurePreviewWidget extends AbstractWidget {
                     }
                 }
             }
+            // water and waterlogged blocks: the fluid on its own
+            FluidPreview.render(poseStack, bufferSource, rotatedState.getFluidState(), relPos, fluids, 15728880);
 
             poseStack.popPose();
         }

@@ -115,16 +115,32 @@ public abstract class AbstractChestGoal extends Goal {
     }
 
     public void scanAvailableStorageAreas() {
-        List<StorageArea> list = this.worker.getCommandSenderWorld().getEntitiesOfClass(StorageArea.class, this.worker.getBoundingBox().inflate(64));
+        scanAvailableStorageAreas(true);
+    }
 
-        list.removeIf(storageArea -> !storageArea.canWorkHere(worker));
+    /**
+     * The storages in range, the nearest first. With onlyLast the storage used last time is the only one
+     * (depositing goes back to it); without it that storage is just looked at first (fetching goes on to the
+     * other storages when it does not have the items).
+     */
+    public void scanAvailableStorageAreas(boolean onlyLast) {
+        scanAvailableStorageAreas(onlyLast, false);
+    }
 
-        if(this.worker.lastStorage != null && list.stream().anyMatch(area -> area.getUUID().equals(this.worker.lastStorage))){
+    /** @param anyType also the storages of the owner that are not set for this job (only to take things out) */
+    public void scanAvailableStorageAreas(boolean onlyLast, boolean anyType) {
+        List<StorageArea> list = this.worker.getCommandSenderWorld().getEntitiesOfClass(StorageArea.class, this.worker.getBoundingBox().inflate(AbstractWorkerEntity.STORAGE_RANGE));
+
+        list.removeIf(storageArea -> anyType ? !storageArea.canTakeFrom(worker) : !storageArea.canWorkHere(worker));
+
+        if(onlyLast && this.worker.lastStorage != null && list.stream().anyMatch(area -> area.getUUID().equals(this.worker.lastStorage))){
             list.removeIf(area -> !area.getUUID().equals(this.worker.lastStorage));
         }
 
         list.removeIf(storageArea -> this.visited.contains(storageArea.getUUID()));
-        list.sort(Comparator.comparing(area -> area.distanceToSqr(this.worker.position())));
+        // pushed farthest first, so the nearest is popped first; the last storage before all others
+        list.sort(Comparator.comparing((StorageArea area) -> area.getUUID().equals(this.worker.lastStorage))
+                .thenComparing(area -> -area.distanceToSqr(this.worker.position())));
 
         list.forEach(area -> storageAreaStack.push(area));
     }

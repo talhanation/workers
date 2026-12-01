@@ -183,6 +183,20 @@ public class WorkshopEditOrderScreen extends ScreenBase<WorkshopEditOrderContain
         if (level == null) return;
         for (Recipe<?> recipe : level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING)) addRecipe(craftingRecipes, recipe, level);
         for (Recipe<?> recipe : level.getRecipeManager().getAllRecipesFor(RecipeType.SMELTING)) addRecipe(smeltingRecipes, recipe, level);
+        // blast furnace recipes (also modded ones), unless the furnace already makes the same from the same input
+        for (Recipe<?> recipe : level.getRecipeManager().getAllRecipesFor(RecipeType.BLASTING)) {
+            if (recipe.isSpecial() || recipe.getIngredients().isEmpty()) continue;
+            List<Recipe<?>> known = smeltingRecipes.get(recipe.getResultItem(level.registryAccess()).getItem());
+            boolean same = false;
+            if (known != null) {
+                ItemStack[] inputs = recipe.getIngredients().get(0).getItems();
+                for (Recipe<?> smelting : known) {
+                    if (smelting.getIngredients().isEmpty()) continue;
+                    for (ItemStack in : inputs) if (smelting.getIngredients().get(0).test(in)) same = true;
+                }
+            }
+            if (!same) addRecipe(smeltingRecipes, recipe, level);
+        }
     }
 
     private static void addRecipe(Map<Item, List<Recipe<?>>> map, Recipe<?> recipe, Level level) {

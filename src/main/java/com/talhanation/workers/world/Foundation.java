@@ -35,6 +35,29 @@ public final class Foundation {
      *
      * @param structure world position -> state of every block of the (rotated) structure
      */
+    /**
+     * Everything above the structure up to {@code height} blocks, also blocks that do not block motion (crops,
+     * flowers, torches) which the cut does not see in the height map.
+     */
+    public static List<BlockPos> computeClear(Level level, Map<BlockPos, BlockState> structure, int height) {
+        List<BlockPos> clear = new ArrayList<>();
+        if (structure.isEmpty()) return clear;
+
+        Bounds b = Bounds.of(structure.keySet());
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int x = b.minX; x <= b.maxX; x++) {
+            for (int z = b.minZ; z <= b.maxZ; z++) {
+                for (int y = b.maxY + 1; y <= b.maxY + height; y++) {
+                    pos.set(x, y, z);
+                    BlockState levelState = level.getBlockState(pos);
+                    if (levelState.isAir() || !isCuttable(level, pos, levelState)) continue;
+                    clear.add(pos.immutable());
+                }
+            }
+        }
+        return clear;
+    }
+
     public static List<BlockPos> computeCut(Level level, Map<BlockPos, BlockState> structure, int maxCutAbove) {
         List<BlockPos> cut = new ArrayList<>();
         if (structure.isEmpty()) return cut;
@@ -69,6 +92,15 @@ public final class Foundation {
      * @param override fill block chosen by the player, null = pick from the ground of each column
      */
     public static List<BuildBlock> computeFill(Level level, Map<BlockPos, BlockState> structure, @Nullable BlockState override, int maxDepth) {
+        return computeFill(level, structure, override, maxDepth, false);
+    }
+
+    /**
+     * @param fillWater water under the bottom layer is filled too, with water plants and waterlogged blocks (a
+     *                  puddle under a wall piece); else fluids stay (docks and fishing huts keep their water)
+     */
+    public static List<BuildBlock> computeFill(Level level, Map<BlockPos, BlockState> structure, @Nullable BlockState override, int maxDepth,
+                                               boolean fillWater) {
         List<BuildBlock> fill = new ArrayList<>();
         if (structure.isEmpty() || maxDepth <= 0) return fill;
 
@@ -92,7 +124,8 @@ public final class Foundation {
             for (int d = 1; d <= maxDepth; d++) {
                 pos.set(column.getX(), bottomY - d, column.getZ());
                 BlockState state = level.getBlockState(pos);
-                if (isFillable(state)) {
+                if (isFillable(state) || fillWater && !state.getFluidState().isEmpty() && state.getFluidState().is(net.minecraft.tags.FluidTags.WATER)
+                        && (state.canBeReplaced() || state.getBlock() instanceof LiquidBlock)) {
                     empty.add(pos.immutable());
                     continue;
                 }

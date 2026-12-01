@@ -5,6 +5,7 @@ import com.talhanation.recruits.client.gui.widgets.RecruitsCheckBox;
 import com.talhanation.workers.WorkersMain;
 import com.talhanation.workers.entities.workarea.WorkshopArea;
 import com.talhanation.workers.network.MessageUpdateWorkAreaName;
+import com.talhanation.workers.network.MessageRequestWorkshopOrders;
 import com.talhanation.workers.network.MessageUpdateWorkshopArea;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
@@ -106,7 +107,8 @@ public class WorkshopAreaScreen extends WorkAreaScreen {
         addRenderableWidget(new ExtendedButton(bx, by + 135, w, h, BUTTON_ORDERS,
                 button -> {
                     sendName();
-                    minecraft.setScreen(new WorkshopOrderScreen(workshopArea, player));
+                    // the server sends the current list and opens the screen
+                    WorkersMain.SIMPLE_CHANNEL.sendToServer(new MessageRequestWorkshopOrders(workshopArea.getUUID()));
                 }));
     }
 

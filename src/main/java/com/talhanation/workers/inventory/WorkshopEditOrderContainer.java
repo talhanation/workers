@@ -82,7 +82,7 @@ public class WorkshopEditOrderContainer extends ContainerBase {
      * Recipes of the other mode are ignored.
      */
     public void applyRecipe(Recipe<?> recipe, Player player) {
-        if (recipe instanceof SmeltingRecipe) {
+        if (CraftOrder.isFurnaceRecipe(recipe)) {
             if (!smeltMode || recipe.getIngredients().isEmpty()) return;
             smeltContainer.setItem(0, pickItem(recipe.getIngredients().get(0), player));
             return;

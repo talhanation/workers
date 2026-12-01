@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import com.talhanation.recruits.client.events.ClientEvent;
+import com.talhanation.workers.client.WorkersClientManager;
 import com.talhanation.workers.entities.MinerEntity;
 import com.talhanation.workers.entities.workarea.AbstractWorkAreaEntity;
 import com.talhanation.workers.entities.workarea.BuildArea;
@@ -15,6 +16,7 @@ import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
@@ -57,6 +59,16 @@ public class WorkerAreaRenderer extends EntityRenderer<AbstractWorkAreaEntity> {
     public ResourceLocation getTextureLocation(AbstractWorkAreaEntity p_115034_) {
         return TextureAtlas.LOCATION_BLOCKS;
     }
+    /**
+     * Only the owner, his faction and admins see an area, and only with "Show Areas" on. For everyone else nothing
+     * of it is drawn: no item, no box, no shadow.
+     */
+    @Override
+    public boolean shouldRender(@NotNull AbstractWorkAreaEntity area, @NotNull Frustum frustum, double camX, double camY, double camZ) {
+        if (!WorkersClientManager.canSee(area)) return false;
+        return super.shouldRender(area, frustum, camX, camY, camZ);
+    }
+
     //ItemEntityRenderer
     @Override
     public void render(@NotNull AbstractWorkAreaEntity abstractWorkAreaEntity, float entityYaw, float partialTicks, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight) {

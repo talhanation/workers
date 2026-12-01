@@ -7,11 +7,14 @@ import com.talhanation.workers.entities.ai.BuilderWorkGoal;
 import com.talhanation.workers.entities.ai.navigation.WorkersGroundPathNavigation;
 import com.talhanation.workers.entities.workarea.AbstractWorkAreaEntity;
 import com.talhanation.workers.entities.workarea.BuildArea;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.Containers;
 import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
@@ -23,6 +26,8 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.*;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.common.ForgeMod;
 import net.minecraftforge.common.TierSortingRegistry;
@@ -126,18 +131,54 @@ public class BuilderEntity extends AbstractWorkerEntity{
 
         return super.wantsToKeep(itemStack);
     }
+    /**
+     * Also when the inventory is full while he carries what he broke: to the storage first, then on with the build.
+     * The deposit leaves the materials of the build ({@link #wantsToKeep}) and resets the count.
+     */
+    @Override
+    public boolean needsToDeposit() {
+        return super.needsToDeposit() || (this.farmedItems > 0 && !hasFreeSlot());
+    }
+
+    private boolean hasFreeSlot() {
+        for (int i = 6; i < this.getInventory().getContainerSize(); i++) {
+            if (this.getInventory().getItem(i).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    /** The builder picks up every item: what lies around on a building site goes to the storage with his deposit. */
     public boolean wantsToPickUp(ItemStack itemStack) {
-        ResourceLocation id = ForgeRegistries.ITEMS.getKey(itemStack.getItem());
-        if(id == null) return false;
-
-        if(WorkersServerConfig.MinerPickup.get().contains(id.toString())) return true;
-
-        return super.wantsToPickUp(itemStack);
+        return !itemStack.isEmpty();
     }
 
     @Override
     public AbstractWorkAreaEntity getCurrentWorkArea() {
         return currentBuildArea;
+    }
+
+    /**
+     * The builder keeps what he breaks (cleared ground, old paths, hills): it goes into his inventory instead of
+     * lying around, he uses it as material or brings it to the storage with the next deposit.
+     */
+    @Override
+    protected void finalizeBlockBreak(BlockPos pos) {
+        Level level = this.getCommandSenderWorld();
+        if (!(level instanceof ServerLevel serverLevel)) {
+            super.finalizeBlockBreak(pos);
+            return;
+        }
+        BlockState state = level.getBlockState(pos);
+        BlockEntity blockEntity = level.getBlockEntity(pos);
+        List<ItemStack> drops = Block.getDrops(state, serverLevel, pos, blockEntity, this, this.getMainHandItem());
+        level.destroyBlock(pos, false, this);
+        for (ItemStack drop : drops) {
+            ItemStack rest = this.addItem(drop);
+            // counted like picked up items, so a full builder goes to the storage; what did not fit too, he picks it up after
+            this.farmedItems += drop.getCount();
+            if (!rest.isEmpty()) Containers.dropItemStack(level, pos.getX(), pos.getY(), pos.getZ(), rest);
+        }
+        this.damageMainHandItem();
     }
 
     public boolean shouldIgnoreBlock(BlockState blockState) {

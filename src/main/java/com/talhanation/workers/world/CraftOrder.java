@@ -145,9 +145,13 @@ public class CraftOrder {
                 .filter(recipe -> !recipe.isSpecial());
     }
 
-    public static Optional<SmeltingRecipe> findSmeltingRecipe(Level level, ItemStack input) {
+    /** Furnace recipe of the input: smelting, else blasting (also modded ones only the blast furnace makes). */
+    public static Optional<AbstractCookingRecipe> findSmeltingRecipe(Level level, ItemStack input) {
         if (input == null || input.isEmpty()) return Optional.empty();
-        return level.getRecipeManager().getRecipeFor(RecipeType.SMELTING, new SimpleContainer(input.copyWithCount(1)), level);
+        SimpleContainer container = new SimpleContainer(input.copyWithCount(1));
+        Optional<AbstractCookingRecipe> smelting = level.getRecipeManager().getRecipeFor(RecipeType.SMELTING, container, level).map(r -> r);
+        if (smelting.isPresent()) return smelting;
+        return level.getRecipeManager().getRecipeFor(RecipeType.BLASTING, container, level).map(r -> r);
     }
 
     /** Result of the current grid, used for the live preview in the edit screen. */
@@ -167,7 +171,7 @@ public class CraftOrder {
     public boolean resolveRecipe(Level level) {
         RegistryAccess access = level.registryAccess();
         if (type == OrderType.SMELTING) {
-            Optional<SmeltingRecipe> recipe = findSmeltingRecipe(level, grid[0]);
+            Optional<AbstractCookingRecipe> recipe = findSmeltingRecipe(level, grid[0]);
             if (recipe.isEmpty()) return false;
             this.recipeId = recipe.get().getId();
             this.result = recipe.get().getResultItem(access).copy();
@@ -186,7 +190,7 @@ public class CraftOrder {
         if (recipeId == null) return null;
         Recipe<?> recipe = level.getRecipeManager().byKey(recipeId).orElse(null);
         if (recipe == null) return null;
-        if (type == OrderType.SMELTING) return recipe instanceof SmeltingRecipe ? recipe : null;
+        if (type == OrderType.SMELTING) return isFurnaceRecipe(recipe) ? recipe : null;
         return recipe instanceof CraftingRecipe ? recipe : null;
     }
 
@@ -269,6 +273,11 @@ public class CraftOrder {
      * Builds an order from a recipe (e.g. for the Governor, who only knows the item he wants).
      * The grid takes the first item of every ingredient and variants are allowed.
      */
+    /** A recipe of the furnace or the blast furnace. */
+    public static boolean isFurnaceRecipe(Recipe<?> recipe) {
+        return recipe instanceof SmeltingRecipe || recipe instanceof BlastingRecipe;
+    }
+
     public static CraftOrder fromRecipe(Recipe<?> recipe, RegistryAccess access) {
         CraftOrder order = new CraftOrder();
         NonNullList<Ingredient> ingredients = recipe.getIngredients();
@@ -276,7 +285,7 @@ public class CraftOrder {
         order.recipeId = recipe.getId();
         order.result = recipe.getResultItem(access).copy();
 
-        if (recipe instanceof SmeltingRecipe) {
+        if (isFurnaceRecipe(recipe)) {
             order.type = OrderType.SMELTING;
             if (!ingredients.isEmpty()) order.grid[0] = firstItem(ingredients.get(0));
             return order;

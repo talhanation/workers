@@ -1,9 +1,11 @@
 package com.talhanation.workers.entities.workarea;
 
 import com.talhanation.workers.WorkersMain;
+import com.talhanation.workers.client.WorkersClientManager;
 import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.network.MessageToClientOpenWorkAreaScreen;
 import com.talhanation.workers.world.WorkAreaIndex;
+import com.talhanation.workers.world.simulation.WorkersSimulation;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -105,6 +107,10 @@ public abstract class AbstractWorkAreaEntity extends Entity {
     }
 
     public int time;
+    /** Box of the area at the last check, to notice when it is moved, rotated or resized. Server only. */
+    private AABB lastArea;
+    /** Counts the changes of the box; the work goals start over at the new box when it changes. Server only. */
+    private int areaChanges;
     /** Chunk under which this area is listed in the {@link WorkAreaIndex}, server only. */
     private long indexedChunk;
     private boolean indexed;
@@ -112,7 +118,12 @@ public abstract class AbstractWorkAreaEntity extends Entity {
     @Override
     public void tick() {
         super.tick();
-        if(tickCount % 20 == 0) time++;
+        if(tickCount % 20 == 0) {
+            time++;
+            if(!this.level().isClientSide()) this.checkAreaChanged();
+            // offline simulation: state of this area, changes of the time away
+            if(!this.level().isClientSide()) WorkersSimulation.onAreaTick(this);
+        }
         // areas can be moved by the player: keep the index entry in the right chunk
         if(indexed){
             long chunk = this.chunkPosition().toLong();
@@ -121,6 +132,29 @@ public abstract class AbstractWorkAreaEntity extends Entity {
                 indexedChunk = chunk;
             }
         }
+    }
+
+    /**
+     * Notices a moved, rotated or resized box, no matter who changed it (the screens, the Governor, commands).
+     * The workers then drop what they planned for the old box and walk to the new one.
+     */
+    private void checkAreaChanged() {
+        AABB box = this.createArea();
+        if(lastArea != null && !box.equals(lastArea)){
+            areaChanges++;
+            // the scans of the areas keep their box in "area": they take the new one
+            this.area = null;
+            this.onAreaChanged();
+        }
+        lastArea = box;
+    }
+
+    /** The box was moved, rotated or resized: cached work of the old box is dropped. */
+    protected void onAreaChanged() {
+    }
+
+    public int getAreaChanges() {
+        return this.areaChanges;
     }
 
     @Override
@@ -140,6 +174,10 @@ public abstract class AbstractWorkAreaEntity extends Entity {
             WorkAreaIndex.remove(this, indexedChunk);
             indexed = false;
         }
+        // removed for good (not unloaded): no more simulation
+        if(!this.level().isClientSide() && this.getRemovalReason() != null && this.getRemovalReason().shouldDestroy()){
+            WorkersSimulation.forget(this);
+        }
     }
     @Override
     public @NotNull InteractionResult interact(Player player, @NotNull InteractionHand hand) {
@@ -156,8 +194,13 @@ public abstract class AbstractWorkAreaEntity extends Entity {
         return super.interact(player, hand);
     }
 
+    /**
+     * On the client only the owner, his faction and admins can aim at the area, with an empty hand. Everyone else,
+     * and anyone with a block or an item in the hand, clicks through it: blocks are placed, items used.
+     */
     @Override
     public boolean isPickable() {
+        if (this.level().isClientSide()) return WorkersClientManager.canPick(this);
         return true;
     }
 
@@ -387,4 +430,4 @@ public abstract class AbstractWorkAreaEntity extends Entity {
     public boolean isCustomNameVisible() {
         return false;
     }
-}
+}

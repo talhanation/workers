@@ -81,7 +81,7 @@ public class CraftsmanEntity extends AbstractWorkerEntity {
     public @NotNull InteractionResult mobInteract(@NotNull Player player, @NotNull InteractionHand hand) {
         if (!this.getCommandSenderWorld().isClientSide() && !player.isCrouching() && player instanceof ServerPlayer serverPlayer
                 && currentWorkshopArea != null && !currentWorkshopArea.isRemoved() && currentWorkshopArea.canPlayerSee(player)) {
-            WorkersMain.SIMPLE_CHANNEL.send(PacketDistributor.PLAYER.with(() -> serverPlayer), new MessageToClientOpenWorkshopOrders(currentWorkshopArea.getUUID()));
+            WorkersMain.SIMPLE_CHANNEL.send(PacketDistributor.PLAYER.with(() -> serverPlayer), new MessageToClientOpenWorkshopOrders(currentWorkshopArea.getUUID(), currentWorkshopArea.getSyncedOrdersTag()));
             return InteractionResult.SUCCESS;
         }
         return super.mobInteract(player, hand);

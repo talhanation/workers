@@ -104,7 +104,10 @@ public class WorkersMain {
         MinecraftForge.EVENT_BUS.register(this);
         MinecraftForge.EVENT_BUS.register(new UpdateChecker());
         MinecraftForge.EVENT_BUS.register(new WorkersRemoteTravel.Events());
+        MinecraftForge.EVENT_BUS.register(new com.talhanation.workers.world.simulation.WorkersSimulation.Events());
         MinecraftForge.EVENT_BUS.register(new com.talhanation.workers.world.template.TemplateEvents());
+        // production part of the Governor, only with a Recruits that has the Governor API
+        com.talhanation.workers.compat.governor.GovernorCompat.init();
 
         SIMPLE_CHANNEL = CommonRegistry.registerChannel(WorkersMain.MOD_ID, "default");
 
@@ -151,7 +154,12 @@ public class WorkersMain {
                 MessageUpdateMerchantMemory.class,
                 MessageSetGhostItem.class,
                 MessageSetWorkshopRecipe.class,
-                MessageUpdateBuildAreaFoundation.class
+                MessageUpdateBuildAreaFoundation.class,
+                MessageGovernorProduction.class,
+                MessageGovernorTemplate.class,
+                MessageToClientTemplatePreview.class,
+                MessageRequestWorkshopOrders.class,
+                MessageImportMerchantTrades.class
         };
         for (int i = 0; i < messages.length; i++) CommonRegistry.registerMessage(SIMPLE_CHANNEL, i, messages[i]);
     }
@@ -163,6 +171,10 @@ public class WorkersMain {
         event.enqueueWork(StructureManager::copyDefaultStructuresIfMissing);
         CommandCategoryManager.register(new WorkerCommandScreen());
         MinecraftForge.EVENT_BUS.register(new ScreenEvents());
+        if (com.talhanation.workers.compat.governor.GovernorCompat.isApiPresent()) {
+            com.talhanation.workers.compat.governor.WorkersGovernorTab.register();
+            com.talhanation.workers.compat.governor.WorkersUnitIcons.register();
+        }
     }
 
     private void addCreativeTabs(BuildCreativeModeTabContentsEvent event) {
@@ -180,4 +192,4 @@ public class WorkersMain {
             event.accept(ModItems.STOREKEEPER_SPAWN_EGG.get());
         }
     }
-}
+}

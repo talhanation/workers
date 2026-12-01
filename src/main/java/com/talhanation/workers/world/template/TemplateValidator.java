@@ -1,10 +1,15 @@
 package com.talhanation.workers.world.template;
 
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.ai.village.poi.PoiType;
+import net.minecraft.world.entity.ai.village.poi.PoiTypes;
+import net.minecraft.world.entity.npc.VillagerProfession;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
@@ -17,6 +22,7 @@ import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 
 import javax.annotation.Nullable;
 import java.util.HashSet;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -28,6 +34,8 @@ public final class TemplateValidator {
     /** Every bed needs this much living space: 3x3 floor cells with 2 blocks of headroom, under a roof. */
     public static final int FLOOR_CELLS_PER_BED = 9;
     public static final int CHUNK = 16;
+    /** Base and corner pieces of the wall: 4x4. */
+    public static final int WALL_PIECE = 4;
 
     private TemplateValidator() {
     }
@@ -37,7 +45,11 @@ public final class TemplateValidator {
         public int width, height, depth;
         public int beds, doors, chests, craftingTables, furnaces;
         public int floorCells;
+        /** Home areas in the scan: one worker lives in each. */
+        public int homeAreas;
         public final Set<String> workAreas = new HashSet<>();
+        /** Professions whose job site block is in the scan ("minecraft:librarian"). */
+        public final Set<String> jobs = new HashSet<>();
     }
 
     public static Content read(CompoundTag root) {
@@ -48,7 +60,9 @@ public final class TemplateValidator {
 
         if (root.contains("entities", Tag.TAG_LIST)) {
             for (Tag t : root.getList("entities", Tag.TAG_COMPOUND)) {
-                c.workAreas.add(((CompoundTag) t).getString("entity_type"));
+                String entityType = ((CompoundTag) t).getString("entity_type");
+                c.workAreas.add(entityType);
+                if (entityType.equals(BuildingType.WORKER_HOUSE.getWorkArea())) c.homeAreas++;
             }
         }
 
@@ -72,6 +86,7 @@ public final class TemplateValidator {
             else if (state.getBlock() instanceof ChestBlock || state.getBlock() instanceof BarrelBlock) c.chests++;
             else if (state.is(Blocks.CRAFTING_TABLE)) c.craftingTables++;
             else if (state.is(Blocks.FURNACE) || state.is(Blocks.BLAST_FURNACE) || state.is(Blocks.SMOKER)) c.furnaces++;
+            addJobs(state, c.jobs);
 
             if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) continue;
             int i = index(x, y, z, w, h);
@@ -83,9 +98,23 @@ public final class TemplateValidator {
         return c;
     }
 
+    /** Professions that take this block as their job site (a blast furnace for the armorer ...). */
+    private static void addJobs(BlockState state, Set<String> jobs) {
+        Optional<Holder<PoiType>> poi = PoiTypes.forState(state);
+        if (poi.isEmpty()) return;
+        for (VillagerProfession profession : BuiltInRegistries.VILLAGER_PROFESSION) {
+            if (profession == VillagerProfession.NONE || profession == VillagerProfession.NITWIT) continue;
+            if (profession.acquirableJobSite().test(poi.get())) {
+                ResourceLocation key = BuiltInRegistries.VILLAGER_PROFESSION.getKey(profession);
+                if (key != null) jobs.add(key.toString());
+            }
+        }
+    }
+
     /**
      * Type of a scan: the file name decides if it has a keyword, otherwise the work area,
-     * otherwise beds make it a villager house. Null = not a governor building.
+     * otherwise beds make it a villager house, otherwise a job site block a villager workplace.
+     * Null = not a governor building.
      */
     @Nullable
     public static BuildingType detectType(String fileName, Content c) {
@@ -100,7 +129,18 @@ public final class TemplateValidator {
             if (c.workAreas.contains(type.getWorkArea())) return type;
         }
         if (c.beds > 0) return BuildingType.VILLAGER_HOUSE;
+        if (!c.jobs.isEmpty()) return BuildingType.VILLAGER_WORK;
         return null;
+    }
+
+    /**
+     * Like {@link #validate(BuildingType, Content)}. A wall piece or gate without a level in its name is valid
+     * too: the player chooses it for a level himself; only with a level ("plains_wooden_wall_base_0", see
+     * {@link WallLevel}) the Governor puts it into a level on his own.
+     */
+    @Nullable
+    public static String validate(BuildingType type, Content c, String fileName) {
+        return validate(type, c);
     }
 
     /** Translation key why the template does not fit its type, null = valid. */
@@ -121,23 +161,35 @@ public final class TemplateValidator {
                 if (c.doors <= 0) return reason("no_door");
                 if (c.floorCells < c.beds * FLOOR_CELLS_PER_BED) return reason("too_little_space");
             }
+            case VILLAGER_WORK -> {
+                if (c.jobs.isEmpty()) return reason("no_job_site");
+            }
+            case STORAGE -> {
+                // the storage area needs something to store in
+                if (c.chests <= 0) return reason("no_chest");
+            }
+            case TOWN_HALL -> {
+                // the treasury needs a chest
+                if (c.chests <= 0) return reason("no_chest");
+                if (c.doors <= 0) return reason("no_door");
+            }
             case WORKSHOP -> {
                 if (c.craftingTables <= 0) return reason("no_crafting_table");
                 if (c.furnaces <= 0) return reason("no_furnace");
             }
             case ROAD -> {
-                if (c.width != 3 || c.depth != 3) return reason("road_size");
+                // 2x2 like the road grid; an old 3x3 template still works, the planner cuts it to 2x2
+                if (!(c.width == 2 && c.depth == 2) && !(c.width == 3 && c.depth == 3)) return reason("road_size");
                 if (c.height > 3) return reason("road_height");
             }
-            case WALL_BASIC -> {
-                if (c.width != 1 || c.depth != 1) return reason("wall_basic_size");
-                if (c.height < 3 || c.height > 4) return reason("wall_basic_height");
+            case WALL_BASE -> {
+                if (c.width != WALL_PIECE || c.depth != WALL_PIECE) return reason("wall_basic_size");
             }
-            case WALL_STRAIGHT, GATE_BASIC, GATE_EXTENDED -> {
+            case WALL_CORNER, WALL_INNER -> {
+                if (c.width != WALL_PIECE || c.depth != WALL_PIECE) return reason("corner_size");
+            }
+            case GATE -> {
                 if (Math.max(c.width, c.depth) != CHUNK || Math.min(c.width, c.depth) > CHUNK) return reason("chunk_size");
-            }
-            case WALL_CORNER -> {
-                if (c.width != CHUNK || c.depth != CHUNK) return reason("corner_size");
             }
             default -> {
             }

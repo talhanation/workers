@@ -6,7 +6,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
-import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -20,7 +19,8 @@ public class DepositItemsToStorage extends AbstractChestGoal {
     }
     @Override
     public boolean canUse() {
-        return worker.needsToDeposit() && super.canUse();
+        // hungry with an upkeep: the upkeep goes first
+        return !worker.needsToGetFood() && worker.needsToDeposit() && super.canUse();
     }
 
     @Override
@@ -211,13 +211,15 @@ public class DepositItemsToStorage extends AbstractChestGoal {
             return false;
         }
 
+        // slots 0 to 5 are what he wears and holds, they stay; from slot 6 on is his bag. Armor in the bag goes
+        // to the storage too (leather boots the fisher caught), else it would fill the bag for ever
         for (int i = 6; i < inventory.getContainerSize(); i++) {
             ItemStack stack = inventory.getItem(i);
 
             boolean isAir = stack.is(Items.AIR) || stack.isEmpty();
-            boolean isArmor = stack.getItem() instanceof ArmorItem;
-            boolean wantToKeep = worker.wantsToKeep(stack);
-            if (isAir || isArmor || wantToKeep) {
+            // what he keeps, and what he is still asked for (not carried back right after fetching it)
+            boolean wantToKeep = worker.wantsToKeep(stack) || worker.neededItems.stream().anyMatch(need -> need.matches(stack));
+            if (isAir || wantToKeep) {
                 continue;
             }
 

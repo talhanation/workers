@@ -1,5 +1,6 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.WorkshopEvent;
 import com.talhanation.workers.entities.CraftsmanEntity;
 import com.talhanation.workers.entities.workarea.StorageArea;
@@ -22,6 +23,7 @@ import net.minecraft.world.inventory.CraftingContainer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.AbstractCookingRecipe;
 import net.minecraft.world.item.crafting.BlastingRecipe;
 import net.minecraft.world.item.crafting.CraftingRecipe;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -62,6 +64,8 @@ public class CraftsmanWorkGoal extends Goal {
     private static final List<TagKey<Item>> FUEL_TAGS = List.of(ItemTags.COALS, ItemTags.PLANKS, ItemTags.LOGS_THAT_BURN);
     /** Missing fuel is fetched from a storage as coal or charcoal only. */
     private static final SlotMatcher COAL_MATCHER = SlotMatcher.ingredient(Ingredient.of(ItemTags.COALS), new ItemStack(Items.COAL));
+    /** At most this many fuel items lie in the fuel slot of a furnace, so planks and logs stay for building. */
+    private static final int MAX_FURNACE_FUEL = 16;
 
     private final CraftsmanEntity craftsman;
     private State state;
@@ -101,8 +105,14 @@ public class CraftsmanWorkGoal extends Goal {
     @Nullable private StorageArea deliverStorage;
     @Nullable private BlockPos deliverPos;
     private boolean deliveryFailed;
-    /** Ingredients of the orders that still want to produce: these stay in the workshop, everything else may go to the storage. */
-    private final List<SlotMatcher> orderIngredients = new ArrayList<>();
+    /**
+     * Ingredients of the orders that still want to produce and how much of each stays in the workshop: what the
+     * orders still need for their remaining crafts, at most one stack. More of them goes to the storage, so the
+     * builders and the Governor find it there.
+     */
+    private final List<Need> orderIngredients = new ArrayList<>();
+    /** Fuel that stays in the workshop while something is smelted (planks and logs, {@link #MAX_FURNACE_FUEL} per furnace). */
+    private final List<Need> fuelKeeps = new ArrayList<>();
     /** The craftsman collects items no order needs right now to bring them to the storage. */
     private boolean tidying;
     /** After a failed delivery the workshop is not tidied up again before this game time. */
@@ -574,7 +584,7 @@ public class CraftsmanWorkGoal extends Goal {
         int perOutput = Math.max(1, order.result.getCount());
 
         // a furnace of this order that ran out of fuel is refueled first
-        if (order.type == CraftOrder.OrderType.SMELTING && recipe instanceof SmeltingRecipe smelting && matchers[0] != null) {
+        if (order.type == CraftOrder.OrderType.SMELTING && recipe instanceof AbstractCookingRecipe smelting && CraftOrder.isFurnaceRecipe(recipe) && matchers[0] != null) {
             Job refuel = evaluateRefuel(level, area, order, smelting, matchers, snapshot);
             if (refuel != null) return refuel;
         }
@@ -601,7 +611,7 @@ public class CraftsmanWorkGoal extends Goal {
         }
 
         int runs = (wanted + perOutput - 1) / perOutput;
-        if (order.type == CraftOrder.OrderType.SMELTING && recipe instanceof SmeltingRecipe smelting) {
+        if (order.type == CraftOrder.OrderType.SMELTING && recipe instanceof AbstractCookingRecipe smelting && CraftOrder.isFurnaceRecipe(recipe)) {
             return evaluateSmelting(level, area, order, smelting, matchers, runs, snapshot);
         }
         if (order.type == CraftOrder.OrderType.CRAFTING && recipe instanceof CraftingRecipe) {
@@ -652,7 +662,7 @@ public class CraftsmanWorkGoal extends Goal {
     }
 
     @Nullable
-    private Job evaluateSmelting(ServerLevel level, WorkshopArea area, CraftOrder order, SmeltingRecipe recipe, SlotMatcher[] matchers, int runs, List<ItemStack> snapshot) {
+    private Job evaluateSmelting(ServerLevel level, WorkshopArea area, CraftOrder order, AbstractCookingRecipe recipe, SlotMatcher[] matchers, int runs, List<ItemStack> snapshot) {
         SlotMatcher input = matchers[0];
         if (input == null) {
             setStatus(area, order, CraftOrder.Status.INVALID, null);
@@ -662,6 +672,8 @@ public class CraftsmanWorkGoal extends Goal {
         // a furnace that is free or already smelts this. A blast furnace only for recipes it can do
         // (blasting recipe with the same result), then it is preferred because it is twice as fast.
         boolean canBlast = canBlast(level, input.display, order.result);
+        // a recipe only the blast furnace has (modded ores ...): not into a normal furnace
+        boolean canFurnace = canSmelt(level, input.display, order.result);
         BlockPos chosen = null;
         boolean chosenBlast = false;
         int capacity = 0;
@@ -669,6 +681,7 @@ public class CraftsmanWorkGoal extends Goal {
             AbstractFurnaceBlockEntity furnace = entry.getValue();
             boolean blast = furnace instanceof BlastFurnaceBlockEntity;
             if (blast && !canBlast) continue;
+            if (!blast && !canFurnace) continue;
 
             ItemStack in = furnace.getItem(0);
             ItemStack out = furnace.getItem(2);
@@ -711,7 +724,7 @@ public class CraftsmanWorkGoal extends Goal {
             if (!fuelSlot.isEmpty()) {
                 int burn = Math.max(1, getBurnTime(fuelSlot));
                 fuel = SlotMatcher.exact(fuelSlot);
-                int space = fuelSlot.getMaxStackSize() - fuelSlot.getCount();
+                int space = Math.max(0, Math.min(fuelSlot.getMaxStackSize(), MAX_FURNACE_FUEL) - fuelSlot.getCount());
                 fuelAmount = takeFromPool(pool, fuel, Math.min(space, (requiredBurn + burn - 1) / burn));
                 inputAmount = Math.min(inputAmount, (existingBurn + fuelAmount * burn) / cookTime);
             }
@@ -720,7 +733,7 @@ public class CraftsmanWorkGoal extends Goal {
                 if (fuelItem != null) {
                     int burn = Math.max(1, getBurnTime(fuelItem));
                     fuel = SlotMatcher.exact(fuelItem);
-                    fuelAmount = takeFromPool(pool, fuel, Math.min(fuelItem.getMaxStackSize(), (requiredBurn + burn - 1) / burn));
+                    fuelAmount = takeFromPool(pool, fuel, Math.min(Math.min(fuelItem.getMaxStackSize(), MAX_FURNACE_FUEL), (requiredBurn + burn - 1) / burn));
                     inputAmount = Math.min(inputAmount, (fuelAmount * burn) / cookTime);
                 }
                 else {
@@ -758,7 +771,7 @@ public class CraftsmanWorkGoal extends Goal {
 
     /** Fuel for a furnace that still holds input of this order but is out of fuel and not burning. */
     @Nullable
-    private Job evaluateRefuel(ServerLevel level, WorkshopArea area, CraftOrder order, SmeltingRecipe recipe, SlotMatcher[] matchers, List<ItemStack> snapshot) {
+    private Job evaluateRefuel(ServerLevel level, WorkshopArea area, CraftOrder order, AbstractCookingRecipe recipe, SlotMatcher[] matchers, List<ItemStack> snapshot) {
         for (Map.Entry<BlockPos, AbstractFurnaceBlockEntity> entry : area.getAllFurnaces().entrySet()) {
             AbstractFurnaceBlockEntity furnace = entry.getValue();
             ItemStack in = furnace.getItem(0);
@@ -779,7 +792,7 @@ public class CraftsmanWorkGoal extends Goal {
             int burn = Math.max(1, getBurnTime(fuelItem));
             SlotMatcher fuel = SlotMatcher.exact(fuelItem);
             int requiredBurn = in.getCount() * getFuelPerItem(level, furnace, in, recipe);
-            int fuelAmount = takeFromPool(pool, fuel, Math.min(fuelItem.getMaxStackSize(), (requiredBurn + burn - 1) / burn));
+            int fuelAmount = takeFromPool(pool, fuel, Math.min(Math.min(fuelItem.getMaxStackSize(), MAX_FURNACE_FUEL), (requiredBurn + burn - 1) / burn));
             if (fuelAmount <= 0) return null;
 
             setStatus(area, order, CraftOrder.Status.OK, null);
@@ -950,6 +963,7 @@ public class CraftsmanWorkGoal extends Goal {
             ItemStack stack = inventory.getItem(i);
             if (!input.test(stack)) continue;
             if (blast && (order == null || !canBlast(level, stack, order.result))) continue;
+            if (!blast && order != null && !canSmelt(level, stack, order.result)) continue;
             inputLeft -= moveIntoFurnaceSlot(furnace, 0, stack, inputLeft);
             inventory.setItem(i, stack.isEmpty() ? ItemStack.EMPTY : stack);
         }
@@ -1047,7 +1061,14 @@ public class CraftsmanWorkGoal extends Goal {
      * Fuel ticks one item needs. The blast furnace cooks twice as fast but also burns its fuel twice as fast,
      * so per item it is the blasting cooking time times 2 (same as the smelting time for vanilla recipes).
      */
-    private static int getFuelPerItem(ServerLevel level, AbstractFurnaceBlockEntity furnace, ItemStack input, SmeltingRecipe recipe) {
+    /** True if the normal furnace can smelt the item into the result of the order. */
+    private static boolean canSmelt(ServerLevel level, ItemStack stack, ItemStack result) {
+        if (stack.isEmpty()) return false;
+        Optional<SmeltingRecipe> smelting = level.getRecipeManager().getRecipeFor(RecipeType.SMELTING, new SimpleContainer(stack.copyWithCount(1)), level);
+        return smelting.isPresent() && ItemStack.isSameItemSameTags(smelting.get().getResultItem(level.registryAccess()), result);
+    }
+
+    private static int getFuelPerItem(ServerLevel level, AbstractFurnaceBlockEntity furnace, ItemStack input, AbstractCookingRecipe recipe) {
         if (furnace instanceof BlastFurnaceBlockEntity && !input.isEmpty()) {
             Optional<BlastingRecipe> blasting = level.getRecipeManager().getRecipeFor(RecipeType.BLASTING, new SimpleContainer(input.copyWithCount(1)), level);
             if (blasting.isPresent()) return Math.max(1, blasting.get().getCookingTime() * 2);
@@ -1247,12 +1268,43 @@ public class CraftsmanWorkGoal extends Goal {
     /** Ingredients of the orders that still want to produce, based on their last status. */
     private void refreshIngredients(ServerLevel level, WorkshopArea area) {
         orderIngredients.clear();
+        fuelKeeps.clear();
+        boolean smelting = false;
         for (CraftOrder order : area.getOrders()) {
             if (!isActive(order)) continue;
-            for (SlotMatcher matcher : order.buildSlotMatchers(level)) {
-                if (matcher != null) orderIngredients.add(matcher);
+            if (order.type == CraftOrder.OrderType.SMELTING) smelting = true;
+            // what the order still needs: per craft times the crafts that are still wanted
+            int perOutput = Math.max(1, order.result.getCount());
+            int runs = (order.getRemaining() + perOutput - 1) / perOutput;
+            for (Need perCraft : groupMatchers(order.buildSlotMatchers(level))) {
+                Need existing = null;
+                for (Need need : orderIngredients) {
+                    if (need.matcher.isSame(perCraft.matcher)) {
+                        existing = need;
+                        break;
+                    }
+                }
+                int amount = perCraft.amount * runs;
+                if (existing != null) existing.amount += amount;
+                else orderIngredients.add(new Need(perCraft.matcher, amount));
             }
         }
+        // at most one stack of each ingredient stays in the workshop
+        for (Need need : orderIngredients) need.amount = Math.min(need.amount, Math.max(1, need.matcher.display.getMaxStackSize()));
+        if (smelting) {
+            int fuel = MAX_FURNACE_FUEL * Math.max(1, area.getAllFurnaces().size());
+            fuelKeeps.add(new Need(SlotMatcher.ingredient(Ingredient.of(ItemTags.PLANKS), new ItemStack(Items.OAK_PLANKS)), fuel));
+            fuelKeeps.add(new Need(SlotMatcher.ingredient(Ingredient.of(ItemTags.LOGS_THAT_BURN), new ItemStack(Items.OAK_LOG)), fuel));
+        }
+    }
+
+    /** The ingredient need of an active order this stack belongs to, null if none. */
+    @Nullable
+    private Need findIngredient(ItemStack stack) {
+        for (Need need : orderIngredients) {
+            if (need.matcher.test(stack)) return need;
+        }
+        return null;
     }
 
     /** An order that still wants to produce. Done, full, disabled or invalid orders do not need their ingredients. */
@@ -1274,19 +1326,19 @@ public class CraftsmanWorkGoal extends Goal {
         if (free <= 0) return false;
 
         List<SlotMatcher> related = new ArrayList<>();
-        boolean smelting = false;
         for (CraftOrder order : area.getOrders()) {
             for (SlotMatcher matcher : order.buildSlotMatchers(level)) {
                 if (matcher != null) related.add(matcher);
             }
-            if (isActive(order) && order.type == CraftOrder.OrderType.SMELTING) smelting = true;
         }
 
         List<Need> take = new ArrayList<>();
+        Map<Need, Integer> surplus = new IdentityHashMap<>();
         int stacks = 0;
         for (ItemStack stack : area.snapshotContents()) {
             if (stacks >= free) break;
-            if (!isTidyItem(area, stack, related, smelting)) continue;
+            int amount = tidyAmount(area, stack, related, surplus);
+            if (amount <= 0) continue;
             Need existing = null;
             for (Need need : take) {
                 if (need.matcher.test(stack)) {
@@ -1294,8 +1346,8 @@ public class CraftsmanWorkGoal extends Goal {
                     break;
                 }
             }
-            if (existing != null) existing.amount += stack.getCount();
-            else take.add(new Need(SlotMatcher.exact(stack), stack.getCount()));
+            if (existing != null) existing.amount += amount;
+            else take.add(new Need(SlotMatcher.exact(stack), amount));
             stacks++;
         }
         if (take.isEmpty()) return false;
@@ -1310,20 +1362,37 @@ public class CraftsmanWorkGoal extends Goal {
         return true;
     }
 
-    private boolean isTidyItem(WorkshopArea area, ItemStack stack, List<SlotMatcher> related, boolean smelting) {
-        if (stack.isEmpty() || stack.is(ItemTags.COALS)) return false;
-        if (smelting && isFuel(stack)) return false;
-        for (SlotMatcher matcher : orderIngredients) {
-            if (matcher.test(stack)) return false;
+    /**
+     * How much of this stack goes to the storage. Ingredients of active orders and fuel while smelting only beyond
+     * what stays in the workshop ({@code surplus} counts down per kept need), other products and ingredients of the
+     * orders all of it.
+     */
+    private int tidyAmount(WorkshopArea area, ItemStack stack, List<SlotMatcher> related, Map<Need, Integer> surplus) {
+        if (stack.isEmpty() || stack.is(ItemTags.COALS)) return 0;
+        Need keep = findIngredient(stack);
+        if (keep == null && isFuel(stack)) {
+            for (Need need : fuelKeeps) {
+                if (need.matcher.test(stack)) {
+                    keep = need;
+                    break;
+                }
+            }
+        }
+        if (keep != null) {
+            Need kept = keep;
+            int left = surplus.computeIfAbsent(kept, need -> area.countMatching(need.matcher::test) - need.amount);
+            int amount = Math.min(stack.getCount(), Math.max(0, left));
+            surplus.put(kept, left - amount);
+            return amount;
         }
         for (CraftOrder order : area.getOrders()) {
-            if (ItemStack.isSameItemSameTags(order.result, stack)) return true;
+            if (ItemStack.isSameItemSameTags(order.result, stack)) return stack.getCount();
         }
         for (SlotMatcher matcher : related) {
-            if (matcher.test(stack)) return true;
+            if (matcher.test(stack)) return stack.getCount();
         }
         // items the orders have nothing to do with belong to the player and stay
-        return false;
+        return 0;
     }
 
     private static boolean isFuel(ItemStack stack) {
@@ -1371,7 +1440,8 @@ public class CraftsmanWorkGoal extends Goal {
                 int max = Math.max(1, need.matcher.display.getMaxStackSize());
                 int room = free - stacks;
                 if (room <= 0) break;
-                int amount = takeFromPool(pool, need.matcher, Math.min(need.amount, room * max));
+                // at most one stack per item, what stays in the workshop anyway
+                int amount = takeFromPool(pool, need.matcher, Math.min(Math.min(need.amount, max), room * max));
                 if (amount <= 0) continue;
                 take.add(new Need(need.matcher, amount));
                 stacks += (amount + max - 1) / max;
@@ -1401,16 +1471,15 @@ public class CraftsmanWorkGoal extends Goal {
     }
 
     /**
-     * A product goes to the storage, unless it is needed as an ingredient by an order of this workshop
-     * (then it stays here) or no storage could take it.
+     * A product goes to the storage, unless it is needed as an ingredient by an order of this workshop and the
+     * workshop holds less than the orders still need (then it stays here), or no storage could take it.
      */
     private boolean isDeliverable(@Nullable WorkshopArea area, ItemStack stack) {
         if (stack.isEmpty() || area == null || deliveryFailed || storages.isEmpty() || !area.getUseStorage()) return false;
         if (!productItems.contains(stack.getItem())) return false;
-        for (SlotMatcher matcher : orderIngredients) {
-            if (matcher.test(stack)) return false;
-        }
-        return true;
+        // an ingredient of an active order: what the orders still need stays in the workshop, the rest goes to the storage
+        Need keep = findIngredient(stack);
+        return keep == null || area.countMatching(keep.matcher::test) >= keep.amount;
     }
 
     private boolean hasProductsToDeliver(WorkshopArea area) {
@@ -1578,7 +1647,7 @@ public class CraftsmanWorkGoal extends Goal {
 
     @Nullable
     private WorkshopArea findBestArea(ServerLevel level) {
-        List<WorkshopArea> areas = craftsman.findWorkAreas(WorkshopArea.class, 64);
+        List<WorkshopArea> areas = craftsman.findWorkAreas(WorkshopArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
         WorkshopArea best = null;
         int bestScore    = -1;

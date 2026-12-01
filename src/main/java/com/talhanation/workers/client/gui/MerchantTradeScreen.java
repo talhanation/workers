@@ -48,6 +48,12 @@ public class MerchantTradeScreen extends ScreenBase<MerchantTradeContainer> {
     private static final MutableComponent TEXT_FAR_TRADER = Component.translatable("gui.workers.checkbox.farTrader");
     private static final MutableComponent TOOLTIP_FAR_TRADER = Component.translatable("gui.workers.checkbox.tooltip.farTrader");
     private static final MutableComponent BUTTON_KNOWN_MARKETS = Component.translatable("gui.workers.button.knownMarkets");
+    private static final MutableComponent BUTTON_EXPORT = Component.translatableWithFallback("gui.workers.button.exportTrades", "Export");
+    private static final MutableComponent BUTTON_IMPORT = Component.translatableWithFallback("gui.workers.button.importTrades", "Import");
+    private static final MutableComponent TOOLTIP_EXPORT = Component.translatableWithFallback("gui.workers.tooltip.exportTrades",
+            "Saves all trades of this merchant as an .nbt file in workers/scan/merchant_trades");
+    private static final MutableComponent TOOLTIP_IMPORT = Component.translatableWithFallback("gui.workers.tooltip.importTrades",
+            "Gives this merchant the trades of an exported file of workers/scan");
     private static final int fontColor = 4210752;
 
     private static final int LIST_X       = 5;
@@ -104,8 +110,17 @@ public class MerchantTradeScreen extends ScreenBase<MerchantTradeContainer> {
     @Override
     protected void containerTick() {
         super.containerTick();
-        //this.loadTrades();
+        // trades added or removed on the server (an import): the list is built again
+        int count = merchantEntity.getTrades().size();
+        if (lastTradeCount >= 0 && count != lastTradeCount) {
+            lastTradeCount = count;
+            this.selection = null;
+            setWidgets();
+        }
+        lastTradeCount = count;
     }
+
+    private int lastTradeCount = -1;
 
     public void setWidgets(){
         this.saveScroll();
@@ -235,6 +250,18 @@ public class MerchantTradeScreen extends ScreenBase<MerchantTradeContainer> {
                 }
             }
 
+            // creative merchants only: all trades into a file of the scan folder, and back from one
+            if(this.isCreative) {
+                ExtendedButton exportButton = new ExtendedButton(leftPos + 256, topPos + 52, 100, 20, BUTTON_EXPORT,
+                        button -> exportTrades());
+                exportButton.setTooltip(Tooltip.create(TOOLTIP_EXPORT));
+                addRenderableWidget(exportButton);
+                ExtendedButton importButton = new ExtendedButton(leftPos + 256, topPos + 74, 100, 20, BUTTON_IMPORT,
+                        button -> Minecraft.getInstance().setScreen(new MerchantTradeImportScreen(this, merchantEntity)));
+                importButton.setTooltip(Tooltip.create(TOOLTIP_IMPORT));
+                addRenderableWidget(importButton);
+            }
+
             if(player.isCreative()) {
                 this.creativeCheckbox = new RecruitsCheckBox(leftPos + 256, topPos + 172, 100, 20, TEXT_CREATIVE,
                         this.isCreative,
@@ -335,6 +362,18 @@ public class MerchantTradeScreen extends ScreenBase<MerchantTradeContainer> {
             if(merchantTrade.isVillagerTrade && !isOwner) continue;
             tradeList.addEntry(this.tradeList.new TradeEntry(merchantTrade));
         }
+    }
+
+    private void exportTrades() {
+        List<WorkersMerchantTrade> trades = merchantEntity.getTrades();
+        String name = merchantEntity.getName().getString();
+        String path = trades.isEmpty() ? null : MerchantTradeFiles.export(name, trades);
+        Component text = trades.isEmpty()
+                ? Component.translatableWithFallback("chat.workers.merchant_export.empty", "This merchant has no trades").withStyle(net.minecraft.ChatFormatting.RED)
+                : path == null
+                ? Component.translatableWithFallback("chat.workers.merchant_export.error", "The trades could not be saved").withStyle(net.minecraft.ChatFormatting.RED)
+                : Component.translatableWithFallback("chat.workers.merchant_export.done", "%s trades saved to workers/scan/%s", trades.size(), path).withStyle(net.minecraft.ChatFormatting.GREEN);
+        player.displayClientMessage(text, false);
     }
 
     private void saveScroll(){
@@ -628,4 +667,4 @@ public class MerchantTradeScreen extends ScreenBase<MerchantTradeContainer> {
         super.onClose();
         WorkersMain.SIMPLE_CHANNEL.sendToServer(new MessageUpdateMerchant(merchantEntity.getUUID(), isCreative, false, isDailyRefresh));
     }
-}
+}

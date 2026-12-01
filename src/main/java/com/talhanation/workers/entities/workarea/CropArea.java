@@ -27,6 +27,8 @@ import java.util.Stack;
 public class CropArea extends AbstractWorkAreaEntity {
 
     public static final EntityDataAccessor<ItemStack> SEED_STACK = SynchedEntityData.defineId(CropArea.class, EntityDataSerializers.ITEM_STACK);
+    /** The player chose what grows here: the Governor leaves the field as it is. */
+    private boolean playerSeed;
 
     public Stack<BlockPos> stackToPlant = new Stack<>();
     public Stack<BlockPos> stackToBreak = new Stack<>();
@@ -50,6 +52,7 @@ public class CropArea extends AbstractWorkAreaEntity {
             ItemStack stack = ItemStack.of(tag.getCompound("seedItem"));
             this.setSeedStack(stack);
         }
+        this.playerSeed = tag.getBoolean("playerSeed");
         fieldType = FieldType.fromIndex(tag.getInt("fieldType"));
     }
 
@@ -59,6 +62,7 @@ public class CropArea extends AbstractWorkAreaEntity {
         CompoundTag nbt = new CompoundTag();
         this.getSeedStack().save(nbt);
         tag.put("seedItem", nbt);
+        tag.putBoolean("playerSeed", playerSeed);
         if(fieldType != null) tag.putInt("fieldType", fieldType.getIndex());
     }
 
@@ -328,6 +332,15 @@ public class CropArea extends AbstractWorkAreaEntity {
 
     public ItemStack getSeedStack(){
         return entityData.get(SEED_STACK);
+    }
+
+    /** Set by the player in the screen of the field: the Governor does not change it. */
+    public boolean isPlayerSeed() {
+        return playerSeed;
+    }
+
+    public void setPlayerSeed(boolean playerSeed) {
+        this.playerSeed = playerSeed;
     }
 
     public void updateType() {

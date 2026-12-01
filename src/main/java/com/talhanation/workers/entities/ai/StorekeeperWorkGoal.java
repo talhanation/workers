@@ -1,5 +1,6 @@
 package com.talhanation.workers.entities.ai;
 
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.CourierEntity;
 import com.talhanation.workers.entities.StorekeeperEntity;
 import com.talhanation.workers.entities.workarea.AbstractWorkAreaEntity;
@@ -449,7 +450,7 @@ public class StorekeeperWorkGoal extends Goal {
     @Nullable
     private StorageArea findFreeArea(ServerLevel level) {
         StorageArea best = null;
-        for (StorageArea area : storekeeper.findWorkAreas(StorageArea.class, 64)) {
+        for (StorageArea area : storekeeper.findWorkAreas(StorageArea.class, AbstractWorkerEntity.WORK_AREA_RANGE)) {
             if (area == null || !area.canWorkHere(storekeeper) || !isFreeFor(level, area)) continue;
             if (best == null || area.distanceToSqr(storekeeper) < best.distanceToSqr(storekeeper)) best = area;
         }

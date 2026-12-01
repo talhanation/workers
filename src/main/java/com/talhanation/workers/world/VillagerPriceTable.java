@@ -36,6 +36,8 @@ import java.util.Map;
  */
 public class VillagerPriceTable {
     private static final int SAMPLES = 8;
+    /** A trade that takes longer than this for one offer is sampled only once. */
+    private static final long SLOW_LISTING_MS = 50L;
     /** Crafted or smelted items are worth their ingredients plus this markup. */
     private static final double CRAFT_MARKUP = 1.1D;
     private static final int VALUE_PASSES = 8;
@@ -79,11 +81,13 @@ public class VillagerPriceTable {
         if (listings == null) return;
         for (VillagerTrades.ItemListing listing : listings) {
             if (listing == null) continue;
-            //Treasure maps search for structures, that would lag the server start
-            if (listing.getClass().getSimpleName().contains("TreasureMap")) continue;
+            // maps search the world for structures (vanilla treasure maps, Supplementaries adventurer maps, ...):
+            // on a big or generated-on-the-fly world (Tellus) that hangs the server start for minutes
+            if (searchesWorld(listing)) continue;
 
             for (int i = 0; i < SAMPLES; i++) {
                 MerchantOffer offer;
+                long start = System.nanoTime();
                 try {
                     offer = listing.getOffer(dummy, random);
                 } catch (Exception e) {
@@ -92,8 +96,24 @@ public class VillagerPriceTable {
                 if (offer != null && !offer.getBaseCostA().isEmpty() && !offer.getResult().isEmpty()) {
                     samples.add(new Sample(offer, trader));
                 }
+                // a slow trade (it looks something up in the world): one sample is enough
+                long millis = (System.nanoTime() - start) / 1_000_000L;
+                if (millis > SLOW_LISTING_MS) {
+                    WorkersMain.LOGGER.warn("Workers: villager trade {} took {} ms, not sampled again for the price table",
+                            listing.getClass().getName(), millis);
+                    break;
+                }
             }
         }
+    }
+
+    /** Trades that search the world when they make an offer: maps to structures. Left out of the price table. */
+    private static boolean searchesWorld(VillagerTrades.ItemListing listing) {
+        // vanilla: TreasureMapForEmeralds (not public, so by name)
+        String name = listing.getClass().getName().toLowerCase(java.util.Locale.ROOT);
+        String simple = listing.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT);
+        return simple.contains("map") || simple.contains("explorer") || simple.contains("structure")
+                || name.contains("adventurer") || name.contains("locator");
     }
 
     /** The item that appears in the most offers, emeralds win a tie. */

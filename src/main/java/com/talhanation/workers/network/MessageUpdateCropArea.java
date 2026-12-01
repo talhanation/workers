@@ -49,6 +49,8 @@ public class MessageUpdateCropArea implements Message<MessageUpdateCropArea> {
     public void update(CropArea cropArea){
         ItemStack itemStack = ItemStack.of(tag);
         cropArea.setSeedStack(itemStack);
+        // the player's choice stays, the Governor leaves the field alone; an empty one gives it back to him
+        cropArea.setPlayerSeed(!itemStack.isEmpty());
         cropArea.updateType();
         cropArea.setTime(cropArea.getTime() + DONE_TIME);
     }

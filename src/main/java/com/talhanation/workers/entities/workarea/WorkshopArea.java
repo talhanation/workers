@@ -7,6 +7,7 @@ import com.talhanation.workers.entities.CraftsmanEntity;
 import com.talhanation.workers.inventory.WorkshopEditOrderContainer;
 import com.talhanation.workers.network.MessageOpenWorkshopEditOrderScreen;
 import com.talhanation.workers.world.CraftOrder;
+import com.talhanation.workers.world.simulation.WorkersSimulation;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -70,7 +71,7 @@ public class WorkshopArea extends AbstractWorkAreaEntity implements IPermissionA
     /** Max orders per workshop. */
     public static final int MAX_ORDERS = 16;
     /** Storage areas within this range are used to fetch missing items and to store finished products. */
-    public static final int STORAGE_RANGE = 64;
+    public static final int STORAGE_RANGE = AbstractWorkerEntity.STORAGE_RANGE;
 
     public Map<BlockPos, Container>          containerMap = new LinkedHashMap<>();
     public Map<BlockPos, FurnaceBlockEntity> furnaceMap   = new LinkedHashMap<>();
@@ -367,6 +368,11 @@ public class WorkshopArea extends AbstractWorkAreaEntity implements IPermissionA
         return orders;
     }
 
+    /** Client: the order list the server sent with the order screen (the synced data overwrites it later). */
+    public void setClientOrders(CompoundTag tag) {
+        if (this.getCommandSenderWorld().isClientSide()) this.entityData.set(ORDERS, tag);
+    }
+
     public CompoundTag getSyncedOrdersTag() {
         return this.entityData.get(ORDERS);
     }
@@ -451,6 +457,8 @@ public class WorkshopArea extends AbstractWorkAreaEntity implements IPermissionA
         if (immediate) pushOrders();
         else ordersDirty = true;
         requestCheck();
+        // the offline simulation needs the new list, not the one of its last copy
+        if (!this.level().isClientSide()) WorkersSimulation.onStateChanged(this);
     }
 
     private void pushOrders() {

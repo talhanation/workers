@@ -127,6 +127,11 @@ public class VillagerEvents {
         RecruitsHireTrade STOREKEEPER = new RecruitsHireTrade(ModEntityTypes.STOREKEEPER.getId(), WorkersServerConfig.StorekeeperCost.get(), TITLE_STOREKEEPER, DESCRIPTION_STOREKEEPER);
 
 
+        // workers: fewer at once than recruits, but the Noble rises more for them (see the config)
+        for (RecruitsHireTrade worker : new RecruitsHireTrade[]{FARMER, LUMBERJACK, MINER, MERCHANT, BUILDER, FISHERMAN, ANIMAL_FARMER, COURIER, COOK, CRAFTSMAN, STOREKEEPER}) {
+            RecruitsHireTradesRegistry.setRules(worker.resourceLocation, () -> WorkersServerConfig.WorkerTradeGrowth.get(), () -> WorkersServerConfig.WorkerTradeExperience.get());
+        }
+
         RecruitsHireTradesRegistry.addTrade("workers", 1, FARMER, LUMBERJACK);
         RecruitsHireTradesRegistry.addTrade("workers", 2, COURIER, COOK, STOREKEEPER);
         RecruitsHireTradesRegistry.addTrade("workers", 3, MERCHANT, BUILDER, CRAFTSMAN);
@@ -257,4 +262,4 @@ public class VillagerEvents {
 
         return !isOwner && !isTeamMate && !isAdmin;
     }
-}
+}

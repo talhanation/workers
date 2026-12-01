@@ -16,7 +16,16 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
     public State state;
     public boolean errorMessageDone;
     private int retryTime;
-    boolean itemNotInStorage;
+    /** The storages looked through on this trip, by name, for the message when none had the items. */
+    private final List<String> checked = new ArrayList<>();
+    /** 0 = not looked yet, 1 = the storages set for his job, 2 = all other storages of the owner. */
+    private int pass;
+    /** A storage was in range at all (else the message is "no storage", not "none has it"). */
+    private boolean anyStorage;
+    /** Last "not in the storages" message and when, so the same text is not repeated every trip. */
+    private String lastMissingText = "";
+    private long lastMissingTime = Long.MIN_VALUE / 2;
+    private static final long MISSING_REPEAT = 6000L;
     public GetNeededItemsFromStorage(AbstractWorkerEntity worker) {
         super(worker);
         setFlags(EnumSet.of(Flag.LOOK));
@@ -24,7 +33,8 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
 
     @Override
     public boolean canUse() {
-        return !worker.needsToDeposit() && worker.needsToGetItems() && super.canUse();
+        // hungry with an upkeep: the upkeep goes first
+        return !worker.needsToGetFood() && !worker.needsToDeposit() && worker.needsToGetItems() && super.canUse();
     }
 
     @Override
@@ -32,6 +42,12 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
         super.start();
         errorMessageDone = false;
         retryTime = 0;
+        // every trip looks through all storages again: the player may have filled them since the last one
+        visited.clear();
+        storageAreaStack.clear();
+        checked.clear();
+        pass = 0;
+        anyStorage = false;
         setState(State.SELECT_STORAGE);
     }
 
@@ -43,13 +59,23 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
                 errorMessageDone = false;
 
                 if (storageAreaStack.isEmpty()) {
-
-                    scanAvailableStorageAreas();
-
-                    if(storageAreaStack.isEmpty()){
-                        setState(State.ERROR_NO_STORAGE_FOUND);
+                    if (pass >= 2) {
+                        // all storages looked through, none had it: only now the player is told
+                        setState(anyStorage ? State.ERROR_NOT_IN_ANY_STORAGE : State.ERROR_NO_STORAGE_FOUND);
                         return;
                     }
+                    // first the storages of his job, then any other storage of the owner
+                    pass++;
+                    scanAvailableStorageAreas(false, pass == 2);
+                    if (!storageAreaStack.isEmpty()) anyStorage = true;
+                    // looked into without walking: he only walks to storages that have something he needs
+                    storageAreaStack.removeIf(area -> {
+                        if (hasNeededItem(area)) return false;
+                        this.visited.add(area.getUUID());
+                        checked.add(area.getName().getString());
+                        return true;
+                    });
+                    return;
                 }
 
                 this.storageArea = storageAreaStack.pop();
@@ -181,16 +207,13 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
             }
 
             case ERROR_NO_STORAGE_FOUND -> {
+                // there is no storage in range at all (not: the storages do not have it)
                 if(!errorMessageDone) {
-                    worker.notifyOwner(Component.literal(worker.getName().getString() + ": No available storage found nearby... I need "  + worker.neededItems));
+                    worker.notifyOwner(Component.translatableWithFallback("chat.workers.text.noStorageForItems",
+                            "%s: There is no storage nearby, I need: %s", worker.getName().getString(), itemNames()));
 
                     worker.neededItems.removeIf(neededItem -> neededItem.required);
                     errorMessageDone = true;
-                }
-
-                if(itemNotInStorage){
-                    visited.clear();
-                    this.worker.lastStorage = null;
                 }
 
                 if(++retryTime >= 20*60){
@@ -200,18 +223,19 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
             }
 
             case ERROR_ITEM_NOT_IN_STORAGE -> {
-                if(!errorMessageDone){
-                    if(storageArea != null)
-                        worker.notifyOwner(Component.literal(worker.getName().getString() + ": Storage [" + storageArea.getName().getString() + "] has no: " + worker.neededItems));
-                    errorMessageDone = true;
-                }
-                itemNotInStorage = true;
-
-                if(this.storageAreaStack.isEmpty()){
-                    worker.neededItems.clear();
-                }
-
+                // this storage does not have it: on to the next one, the message comes once all were looked through
+                if(storageArea != null) checked.add(storageArea.getName().getString());
                 setState(State.SELECT_STORAGE);
+            }
+
+            case ERROR_NOT_IN_ANY_STORAGE -> {
+                if(!errorMessageDone){
+                    errorMessageDone = true;
+                    notifyMissing(Component.translatableWithFallback("chat.workers.text.itemsNotInStorage",
+                            "%s: I looked in %s, none of them has: %s", worker.getName().getString(), String.join(", ", checked), itemNames()));
+                }
+                // the work goal asks again later, then the storages are looked through again
+                worker.neededItems.clear();
             }
 
             case ERROR_STORAGE_NO_CONTAINERS -> {
@@ -224,14 +248,31 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
             }
 
             case ERROR_OWN_INVENTORY_FULL -> {
-                if(!errorMessageDone){
-                    errorMessageDone = true;
-                    worker.notifyOwner(Component.literal(worker.getName().getString() + ": My Inventory is full!"));
-
-                    worker.forcedDeposit = true;
-                }
+                // no message: he empties his bag into the storage (the deposit goal takes over, canUse is false
+                // now) and then fetches the rest
+                worker.forcedDeposit = true;
             }
         }
+    }
+
+    /** The needed items as text: "1x Iron Pickaxe, 8x Bone Meal". */
+    private String itemNames() {
+        List<String> names = new ArrayList<>();
+        for (NeededItem needed : worker.neededItems) names.add(needed.toString());
+        return String.join(", ", names);
+    }
+
+    /**
+     * Sends the message even when the worker already spoke today (the player has to know why he waits),
+     * but the same text only every {@link #MISSING_REPEAT} ticks.
+     */
+    private void notifyMissing(Component message) {
+        long time = worker.getCommandSenderWorld().getGameTime();
+        String text = message.getString();
+        if (text.equals(lastMissingText) && time - lastMissingTime < MISSING_REPEAT) return;
+        lastMissingText = text;
+        lastMissingTime = time;
+        worker.notifyOwnerAlways(message);
     }
 
     private boolean takeNeededItems() {
@@ -291,6 +332,15 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
         return true;
     }
 
+    /** Does a chest of the storage hold anything he needs (looked at from afar). */
+    private boolean hasNeededItem(StorageArea area) {
+        area.scanStorageBlocks();
+        for (Container container : area.storageMap.values()) {
+            if (containerHasNeededItem(container)) return true;
+        }
+        return false;
+    }
+
     private boolean containerHasNeededItem(Container container) {
         if (container == null) return false;
         List<NeededItem> neededItems = worker.neededItems;
@@ -324,6 +374,7 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
         DONE,
         ERROR_NO_STORAGE_FOUND,
         ERROR_ITEM_NOT_IN_STORAGE,
+        ERROR_NOT_IN_ANY_STORAGE,
         ERROR_STORAGE_NO_CONTAINERS,
         ERROR_OWN_INVENTORY_FULL
     }

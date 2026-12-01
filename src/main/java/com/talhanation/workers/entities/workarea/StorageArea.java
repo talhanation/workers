@@ -229,6 +229,30 @@ public class StorageArea extends AbstractWorkAreaEntity implements IPermissionAr
         }
     }
 
+    /** The type of storage the worker needs ticked, null for the storekeeper (any storage) and unknown workers. */
+    @Nullable
+    public static StorageType typeOf(AbstractWorkerEntity worker){
+        if(worker instanceof FarmerEntity) return StorageType.FARMERS;
+        if(worker instanceof LumberjackEntity) return StorageType.LUMBERS;
+        if(worker instanceof MinerEntity) return StorageType.MINERS;
+        if(worker instanceof BuilderEntity) return StorageType.BUILDERS;
+        if(worker instanceof MerchantEntity) return StorageType.MERCHANTS;
+        if(worker instanceof FishermanEntity) return StorageType.FISHERMAN;
+        if(worker instanceof AnimalFarmerEntity) return StorageType.ANIMAL_FARMERS;
+        if(worker instanceof CourierEntity) return StorageType.COURIER;
+        if(worker instanceof CookEntity) return StorageType.COOK;
+        if(worker instanceof CraftsmanEntity) return StorageType.CRAFTSMAN;
+        return null;
+    }
+
+    /**
+     * May the worker take what he needs from here, whatever the storage is set for: it is his owner's (or his
+     * team's). Used when the storages set for his job do not have it.
+     */
+    public boolean canTakeFrom(AbstractWorkerEntity worker){
+        return super.canWorkHere(worker);
+    }
+
     public boolean canWorkHere(AbstractWorkerEntity worker){
         EnumSet<StorageType> types = this.getStorageTypes();
         if(super.canWorkHere(worker)){

@@ -1,6 +1,7 @@
 package com.talhanation.workers.entities.ai;
 
 import com.google.common.collect.ImmutableSet;
+import com.talhanation.workers.entities.AbstractWorkerEntity;
 import com.talhanation.workers.entities.MinerEntity;
 import com.talhanation.workers.entities.workarea.MiningArea;
 import com.talhanation.workers.world.NeededItem;
@@ -43,6 +44,15 @@ public class MinerWorkGoal extends Goal {
     private static final int MAX_NO_PROGRESS_CHECKS = 3;
     private static final int MINING_REACH = 10;
     private static final double MINING_REACH_SQR = MINING_REACH * MINING_REACH;
+    /** Ticks without getting nearer to the target after which the miner gives the way up: walled in or built over. */
+    private static final int MOVE_STUCK_TICKS = 200;
+    /** Target he walks to, the nearest distance so far and the tick he last got nearer. */
+    @Nullable
+    private BlockPos moveTarget;
+    private double moveBest;
+    private int moveSince;
+    /** {@link MiningArea#getAreaChanges()} of the current area when he took it. */
+    private int seenAreaChanges;
 
     public MinerWorkGoal(MinerEntity minerEntity) {
         this.minerEntity = minerEntity;
@@ -54,6 +64,9 @@ public class MinerWorkGoal extends Goal {
         return !minerEntity.needsToSleep() && minerEntity.shouldWork() && !minerEntity.needsToGetToChest() && this.isMiningAreaAvailable();
     }
 
+    /** The next choice of a work area takes the nearest one (see {@link AbstractWorkerEntity#takeNearestAreaPick}). */
+    private boolean pickNearest;
+
     @Override
     public void start() {
         super.start();
@@ -62,6 +75,13 @@ public class MinerWorkGoal extends Goal {
 
         this.lastBreakCount = -1;
         this.noProgressChecks = 0;
+        this.moveTarget = null;
+        // a new start of the work (morning, sent to work again): the nearest work area first
+        if (minerEntity.takeNearestAreaPick()) {
+            if (minerEntity.currentMiningArea != null) minerEntity.currentMiningArea.setBeingWorkedOn(false);
+            minerEntity.currentMiningArea = null;
+            pickNearest = true;
+        }
         setState(State.SELECT_WORK_AREA);
     }
     boolean workDone;
@@ -79,6 +99,17 @@ public class MinerWorkGoal extends Goal {
         if(state != State.SELECT_WORK_AREA && this.minerEntity.currentMiningArea == null){
             this.blockPos = null;
             setState(State.SELECT_WORK_AREA);
+            return;
+        }
+
+        // the area was moved, rotated or resized: the plan of the old box is dropped, he walks to the new one
+        if(state != State.SELECT_WORK_AREA && this.minerEntity.currentMiningArea.getAreaChanges() != seenAreaChanges){
+            this.seenAreaChanges = this.minerEntity.currentMiningArea.getAreaChanges();
+            this.blockPos = null;
+            this.moveTarget = null;
+            this.lastBreakCount = -1;
+            this.noProgressChecks = 0;
+            setState(State.MOVE_TO_WORK_AREA);
             return;
         }
 
@@ -104,6 +135,10 @@ public class MinerWorkGoal extends Goal {
                 if(minerEntity.currentMiningArea != null) setState(State.MOVE_TO_WORK_AREA);
 
                 List<MiningArea> areas = getAvailableWorkAreasByPriority((ServerLevel) minerEntity.getCommandSenderWorld(), minerEntity, minerEntity.currentMiningArea);
+                if (pickNearest) {
+                    pickNearest = false;
+                    AbstractWorkerEntity.sortNearestFree(areas, minerEntity);
+                }
 
                 if (!areas.isEmpty()) {
                     minerEntity.currentMiningArea = areas.get(0);
@@ -113,14 +148,19 @@ public class MinerWorkGoal extends Goal {
 
                 minerEntity.currentMiningArea.setBeingWorkedOn(true);
                 this.minerEntity.currentMiningArea.setTime(0);
+                this.seenAreaChanges = minerEntity.currentMiningArea.getAreaChanges();
                 workDone = false;
                 setState(State.MOVE_TO_WORK_AREA);
             }
 
             case MOVE_TO_WORK_AREA ->{
                 this.blockPos = null;
-                if(this.moveToPosition(minerEntity.currentMiningArea.getOnPos(), 1)) return;
+                BlockPos areaPos = minerEntity.currentMiningArea.getOnPos();
+                // walled in, built over or moved into the rock: he does not get nearer, he works from where he is
+                if(!this.isStuckMovingTo(areaPos) && this.moveToPosition(areaPos, 1)) return;
 
+                minerEntity.getNavigation().stop();
+                this.moveTarget = null;
                 setState(State.PREPARE_CLOSE_FLOOR);
             }
 
@@ -142,7 +182,9 @@ public class MinerWorkGoal extends Goal {
 
                 boolean hasAxe = minerEntity.getMainHandItem().getItem() instanceof PickaxeItem;
                 if(!hasAxe){
+                    // without a pickaxe he does not dig: he waits for one, the area is not given up
                     minerEntity.addNeededItem(new NeededItem(stack -> stack.getItem() instanceof PickaxeItem, 1, true));
+                    return;
                 }
 
                 boolean areaHasShovelBlocks = stackToBreak.stream().anyMatch(pos ->
@@ -169,6 +211,7 @@ public class MinerWorkGoal extends Goal {
                 boolean hasAxe = minerEntity.getMainHandItem().getItem() instanceof PickaxeItem;
                 if(!hasAxe){
                     minerEntity.addNeededItem(new NeededItem(stack -> stack.getItem() instanceof PickaxeItem, 1, true));
+                    return;
                 }
                 setState(State.MINE_WALLS);
             }
@@ -219,7 +262,13 @@ public class MinerWorkGoal extends Goal {
                     // last CHECK, the leftover blocks are likely unreachable. Give up
                     // after a few stalls instead of cycling states forever.
                     int count = stackToBreak.size();
-                    if(lastBreakCount >= 0 && count >= lastBreakCount){
+                    boolean hasPickaxe = minerEntity.getInventory().hasAnyMatching(itemStack -> itemStack.getItem() instanceof PickaxeItem)
+                            || minerEntity.getMainHandItem().getItem() instanceof PickaxeItem;
+                    // no progress without a pickaxe is no reason to give the area up
+                    if(!hasPickaxe){
+                        noProgressChecks = 0;
+                    }
+                    else if(lastBreakCount >= 0 && count >= lastBreakCount){
                         noProgressChecks++;
                     }
                     else{
@@ -259,30 +308,56 @@ public class MinerWorkGoal extends Goal {
             BlockState onPosState = minerEntity.getCommandSenderWorld().getBlockState(minerEntity.getOnPos());
             BlockState stateAbove = minerEntity.getCommandSenderWorld().getBlockState(minerEntity.getOnPos().above());
             if(stateAbove.isAir() && !onPosState.isAir()){
-                placeTorch();
-                return true;
+                // without torches he keeps working in the dark instead of standing still
+                return placeTorch();
             }
 
         }
         return false;
     }
 
-    public void placeTorch(){
+    /**
+     * Places a torch at the miner's feet. The main hand stays as it is (the pickaxe), one torch is used.
+     * @return true if a torch was placed, false if he has none (they are requested)
+     */
+    public boolean placeTorch(){
         if (minerEntity.getInventory().hasAnyOf(ImmutableSet.of(Items.TORCH))){
-            minerEntity.switchMainHandItem(itemStack -> itemStack.is(Items.TORCH));
-
             minerEntity.getCommandSenderWorld().setBlock(minerEntity.getOnPos().above(), Blocks.TORCH.defaultBlockState(), 3);
             minerEntity.getCommandSenderWorld().playSound(null, this.minerEntity.getX(), this.minerEntity.getY(), this.minerEntity.getZ(), SoundEvents.WOOD_PLACE, SoundSource.BLOCKS, 1.0F, 1.0F);
+            this.minerEntity.swing(InteractionHand.MAIN_HAND);
 
             for (int i = 0; i < minerEntity.getInventory().getContainerSize(); ++i) {
                 ItemStack itemstack = minerEntity.getInventory().getItem(i);
-                if(itemstack.is(Items.TORCH)) itemstack.shrink(1);
+                if(itemstack.is(Items.TORCH)){
+                    itemstack.shrink(1);
+                    break;
+                }
             }
+            return true;
         }
-        else{
-            NeededItem torch = new NeededItem(itemStack -> itemStack.is(Items.TORCH), 16, true);
-            if(!minerEntity.neededItems.contains(torch)) minerEntity.addNeededItem(torch);
+        NeededItem torch = new NeededItem(itemStack -> itemStack.is(Items.TORCH), 16, true);
+        if(!minerEntity.neededItems.contains(torch)) minerEntity.addNeededItem(torch);
+        return false;
+    }
+
+    /**
+     * True if the miner has not got nearer to the position for {@link #MOVE_STUCK_TICKS}: the way is blocked
+     * (the area was built over or moved into the rock) or the path ends short of it.
+     */
+    private boolean isStuckMovingTo(BlockPos pos) {
+        double distance = minerEntity.position().distanceTo(pos.getCenter());
+        if(!pos.equals(moveTarget)){
+            this.moveTarget = pos;
+            this.moveBest = distance;
+            this.moveSince = minerEntity.tickCount;
+            return false;
         }
+        if(distance < moveBest - 0.5D){
+            this.moveBest = distance;
+            this.moveSince = minerEntity.tickCount;
+            return false;
+        }
+        return minerEntity.tickCount - moveSince > MOVE_STUCK_TICKS;
     }
 
     private boolean isMiningAreaAvailable() {
@@ -321,10 +396,19 @@ public class MinerWorkGoal extends Goal {
             }
             else{
                 if(minerEntity.distanceToSqr(blockPos.getCenter()) > MINING_REACH_SQR){
+                    // out of reach and he does not get nearer: the block is left, the next check finds it again
+                    if(this.isStuckMovingTo(blockPos)){
+                        minerEntity.getNavigation().stop();
+                        this.moveTarget = null;
+                        this.blockPos = null;
+                        blockBreakTime = 0;
+                        return true;
+                    }
                     this.moveToPosition(blockPos, MINING_REACH);
                     return true;
                 }
 
+                this.moveTarget = null;
                 this.minerEntity.changeTool(state);
 
                 this.minerEntity.mineBlock(blockPos);
@@ -439,7 +523,7 @@ public class MinerWorkGoal extends Goal {
     }
 
     public static List<MiningArea> getAvailableWorkAreasByPriority(ServerLevel level, MinerEntity minerEntity, @Nullable MiningArea currentArea) {
-        List<MiningArea> list = minerEntity.findWorkAreas(MiningArea.class, 64);
+        List<MiningArea> list = minerEntity.findWorkAreas(MiningArea.class, AbstractWorkerEntity.WORK_AREA_RANGE);
 
         Map<MiningArea, Integer> priorityMap = new HashMap<>();
 
@@ -447,6 +531,9 @@ public class MinerWorkGoal extends Goal {
             if (area == null || area == currentArea || !area.canWorkHere(minerEntity)) continue;
 
             if(area.isDone()) continue;
+
+            // part of a building that is scanned or not built yet: the miner would dig it out
+            if(area.isInBuildArea()) continue;
 
             int priority = 0;
 
@@ -514,4 +601,4 @@ public class MinerWorkGoal extends Goal {
         ERROR
 
     }
-}
+}

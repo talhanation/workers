@@ -120,6 +120,12 @@ public class MinerEntity extends AbstractWorkerEntity{
         return super.wantsToKeep(itemStack);
     }
     public boolean wantsToPickUp(ItemStack itemStack) {
+        if(isPickup(itemStack)) return true;
+        return super.wantsToPickUp(itemStack);
+    }
+
+    /** What a miner picks up of his drops, also used by the offline simulation. */
+    public static boolean isPickup(ItemStack itemStack) {
         ResourceLocation id = ForgeRegistries.ITEMS.getKey(itemStack.getItem());
         if(id == null) return false;
 
@@ -143,7 +149,7 @@ public class MinerEntity extends AbstractWorkerEntity{
 
         if(itemStack.is(ItemTags.DIRT)) return true;
         if(itemStack.getItem() instanceof BlockItem blockItem && blockItem.getBlock().defaultBlockState().is(BlockTags.BASE_STONE_OVERWORLD)) return true;
-        return super.wantsToPickUp(itemStack);
+        return false;
     }
 
     @Override
@@ -157,13 +163,14 @@ public class MinerEntity extends AbstractWorkerEntity{
         return (WorkersServerConfig.MinerIgnore.get().contains(id.toString()) || !canBreakBlock(blockState));
     }
 
+    /**
+     * True if the miner can break the block with a tool he carries. Not only the main hand counts: it can hold a
+     * torch or nothing for a moment (placing a torch, a block without tool), and then every block would be skipped.
+     */
     public boolean canBreakBlock(BlockState state){
-        ItemStack tool = this.getMainHandItem();
-        if(tool.getItem() instanceof DiggerItem diggerItem){
-            return TierSortingRegistry.isCorrectTierForDrops(diggerItem.getTier(), state);
-        }
-        else
-            return false;
+        if (!state.requiresCorrectToolForDrops()) return true;
+        if (this.getMainHandItem().isCorrectToolForDrops(state)) return true;
+        return this.getInventory().hasAnyMatching(stack -> stack.isCorrectToolForDrops(state));
     }
 
 

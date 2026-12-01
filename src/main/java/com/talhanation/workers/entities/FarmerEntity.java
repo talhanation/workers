@@ -111,14 +111,16 @@ public class FarmerEntity extends AbstractWorkerEntity{
     public List<Item> inventoryInputHelp() {
         return null;
     }
+    /** A bucket with water: vanilla, or any bucket with a fluid handler (Wooden Bucket mod). */
     public boolean isBucketWithWater(ItemStack itemStack) {
-        if(itemStack.getItem() instanceof BucketItem bucketItem){
-            Fluid fluid = bucketItem.getFluid();
-            if(fluid instanceof WaterFluid || fluid.isSame(Fluids.WATER)) return true;
-        }
-        return false;
+        return com.talhanation.workers.compat.WaterBuckets.isFull(itemStack);
     }
     public boolean wantsToKeep(ItemStack itemStack) {
+        // one bucket for the water of the field, full or empty (he fills it himself)
+        if (com.talhanation.workers.compat.WaterBuckets.isBucket(itemStack)) {
+            int items = countMatchingItems(com.talhanation.workers.compat.WaterBuckets::isBucket);
+            return items <= 1;
+        }
         if (itemStack.getItem() instanceof HoeItem) {
             int items = countMatchingItems(stack -> stack.getItem() instanceof HoeItem);
             return items <= 1;

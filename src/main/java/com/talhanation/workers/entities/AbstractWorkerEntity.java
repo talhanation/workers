@@ -12,6 +12,7 @@ import com.talhanation.workers.entities.workarea.AbstractWorkAreaEntity;
 import com.talhanation.workers.entities.workarea.HomeArea;
 import com.talhanation.workers.world.NeededItem;
 import com.talhanation.workers.world.WorkAreaIndex;
+import com.talhanation.workers.world.simulation.WorkersSimulation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -56,6 +57,8 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
     @Nullable private UUID governorClaim = null;
     /** Work area the worker must use (set by the Governor), null = he picks one nearby himself. */
     @Nullable private UUID assignedWorkArea = null;
+    /** More assigned work areas after the first one (a farmer serves up to six fields). */
+    private final List<UUID> extraWorkAreas = new ArrayList<>();
     private boolean moraleNightChecked = false;
 
     /** Set by WorkerClaimEvents when a siege is won — makes WorkerFleeGoal active. */
@@ -106,6 +109,7 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
     public void aiStep() {
         super.aiStep();
         if(this.getCommandSenderWorld().isClientSide()) return;
+        if ((this.tickCount + this.getId()) % 100 == 0) this.updateFoodRequest();
 
         this.getCommandSenderWorld().getProfiler().push("looting");
         if (this.canPickUpLoot() && this.isAlive() && !this.dead) {
@@ -127,6 +131,8 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
                 if(distance >= 1000) this.getCurrentWorkArea().isBeingWorkedOn = false;
             }
             this.tickMorale();
+            // offline simulation: copy of this worker, changes of the time away
+            WorkersSimulation.onWorkerTick(this);
         }
     }
 
@@ -146,8 +152,29 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
 
         return flag;
     }
+    /** Food he carries for himself: good food always, other food he eats up to this many. */
+    private static final int OWN_FOOD = 16;
+    /** Food he fetches from a storage when he is hungry and has no upkeep. */
+    private static final int FOOD_FETCH = 4;
+    private static final String FOOD_REQUEST = "own_food";
+
     public boolean wantsToKeep(ItemStack itemStack) {
-        return (itemStack.isEdible() && itemStack.getFoodProperties(this).getNutrition() > 4);
+        if (itemStack.isEdible() && itemStack.getFoodProperties(this).getNutrition() > 4) return true;
+        // a little of any food he eats (carrots, potatoes, apples): not carried back to the storage
+        return this.canEatItemStack(itemStack) && countMatchingItems(this::canEatItemStack) <= OWN_FOOD;
+    }
+
+    /**
+     * Without an upkeep (chest or entity) a hungry worker without food gets some from a storage of his work, like
+     * any other item he needs. With an upkeep the recruits upkeep goal does it.
+     */
+    private void updateFoodRequest() {
+        boolean noUpkeep = this.getUpkeepPos() == null && this.getUpkeepUUID() == null;
+        boolean hungry = noUpkeep && this.needsToEat() && !this.hasFoodInInv();
+        boolean asked = false;
+        for (NeededItem need : neededItems) if (FOOD_REQUEST.equals(need.getMatchKey())) asked = true;
+        if (hungry && !asked) addNeededItem(new NeededItem(this::canEatItemStack, FOOD_FETCH, true, FOOD_REQUEST, FOOD_REQUEST));
+        else if (!hungry && asked) neededItems.removeIf(need -> FOOD_REQUEST.equals(need.getMatchKey()));
     }
     @Override
     public boolean wantsToPickUp(ItemStack itemStack) {
@@ -255,6 +282,11 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         if(homeAreaUUID != null) nbt.putUUID("homeAreaUUID", homeAreaUUID);
         if(governorClaim != null) nbt.putUUID("governorClaim", governorClaim);
         if(assignedWorkArea != null) nbt.putUUID("assignedWorkArea", assignedWorkArea);
+        if(!extraWorkAreas.isEmpty()) {
+            net.minecraft.nbt.ListTag extra = new net.minecraft.nbt.ListTag();
+            for (UUID id : extraWorkAreas) extra.add(net.minecraft.nbt.NbtUtils.createUUID(id));
+            nbt.put("extraWorkAreas", extra);
+        }
     }
 
     public void readAdditionalSaveData(@NotNull CompoundTag nbt) {
@@ -265,6 +297,10 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         if(nbt.contains("homeAreaUUID")) this.homeAreaUUID = nbt.getUUID("homeAreaUUID");
         this.governorClaim = nbt.hasUUID("governorClaim") ? nbt.getUUID("governorClaim") : null;
         this.assignedWorkArea = nbt.hasUUID("assignedWorkArea") ? nbt.getUUID("assignedWorkArea") : null;
+        this.extraWorkAreas.clear();
+        for (net.minecraft.nbt.Tag tag : nbt.getList("extraWorkAreas", net.minecraft.nbt.Tag.TAG_INT_ARRAY)) {
+            this.extraWorkAreas.add(net.minecraft.nbt.NbtUtils.loadUUID(tag));
+        }
     }
 
     // ── Governor API ──────────────────────────────────────────────────────────
@@ -277,7 +313,10 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
     /** Marks the worker as one of the Governor's workers of this claim, null releases him. */
     public void setGovernorClaim(@Nullable UUID claim) {
         this.governorClaim = claim;
-        if (claim == null) this.assignedWorkArea = null;
+        if (claim == null) {
+            this.assignedWorkArea = null;
+            this.extraWorkAreas.clear();
+        }
     }
 
     @Nullable
@@ -288,7 +327,29 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
     /** The worker only uses this work area (any distance, as long as it is loaded). Null = he picks one himself. */
     public void setAssignedWorkArea(@Nullable UUID workArea) {
         this.assignedWorkArea = workArea;
+        this.extraWorkAreas.clear();
     }
+
+    /** All assigned work areas (a farmer may serve several fields), empty if he picks himself. */
+    public List<UUID> getAssignedWorkAreas() {
+        List<UUID> list = new ArrayList<>();
+        if (assignedWorkArea != null) list.add(assignedWorkArea);
+        list.addAll(extraWorkAreas);
+        return list;
+    }
+
+    /** Assigns several work areas, the worker uses the loaded ones. An empty list lets him pick himself. */
+    public void setAssignedWorkAreas(List<UUID> workAreas) {
+        this.extraWorkAreas.clear();
+        this.assignedWorkArea = workAreas.isEmpty() ? null : workAreas.get(0);
+        for (int i = 1; i < workAreas.size(); i++) this.extraWorkAreas.add(workAreas.get(i));
+    }
+
+    /** Range in blocks in which a worker without assigned area looks for one (chunk index, no entity search). */
+    public static final int WORK_AREA_RANGE = 128;
+
+    /** Range in blocks in which workers and work areas look for storage areas, the same as for work areas. */
+    public static final int STORAGE_RANGE = WORK_AREA_RANGE;
 
     /**
      * Work areas this worker may choose from: only the assigned one if it is loaded and of the right type,
@@ -299,12 +360,12 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         if (!(this.getCommandSenderWorld() instanceof ServerLevel serverLevel)) return new ArrayList<>();
         WorkAreaIndex index = WorkAreaIndex.get(serverLevel);
         if (assignedWorkArea != null) {
-            T assigned = index.get(assignedWorkArea, type);
-            if (assigned != null) {
-                List<T> list = new ArrayList<>(1);
-                list.add(assigned);
-                return list;
+            List<T> list = new ArrayList<>();
+            for (UUID id : getAssignedWorkAreas()) {
+                T assigned = index.get(id, type);
+                if (assigned != null) list.add(assigned);
             }
+            if (!list.isEmpty()) return list;
         }
         return index.inRange(type, this.blockPosition(), range);
     }
@@ -355,6 +416,26 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
     public void tick() {
         super.tick();
         if(this.getCommandSenderWorld().isClientSide()) return;
+        // not working now (night, follow, hold ...): when the work starts again he takes the nearest work area
+        if(!this.shouldWork() || this.needsToSleep()) this.pickNearestArea = true;
+    }
+
+    /** Set while the worker does not work; the first choice of a work area after that takes the nearest one. */
+    private boolean pickNearestArea = true;
+
+    /**
+     * True once per start of the work (morning, the owner sends him to work again, after loading): the work goal
+     * then takes the nearest work area instead of the one by priority. Not after a trip to the storage.
+     */
+    public boolean takeNearestAreaPick() {
+        boolean pick = this.pickNearestArea;
+        this.pickNearestArea = false;
+        return pick;
+    }
+
+    /** Sorts the work areas: the free ones first, each the nearest first. */
+    public static <T extends AbstractWorkAreaEntity> void sortNearestFree(List<T> areas, AbstractWorkerEntity worker) {
+        areas.sort(Comparator.comparing((T area) -> area.isBeingWorkedOn()).thenComparingDouble(area -> area.distanceToSqr(worker)));
     }
 
     public abstract List<Item> inventoryInputHelp();
@@ -598,6 +679,15 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         if(this.getCurrentWorkArea() != null) getCurrentWorkArea().setBeingWorkedOn(false);
         // Release the home assignment so another worker can claim it
         releaseHomeArea();
+    }
+
+    @Override
+    public void onRemovedFromWorld() {
+        super.onRemovedFromWorld();
+        // dead or removed for good: no more simulation (unloading and journeys keep it)
+        if (!this.getCommandSenderWorld().isClientSide() && this.getRemovalReason() != null && this.getRemovalReason().shouldDestroy()) {
+            WorkersSimulation.forget(this);
+        }
     }
 
     public void releaseHomeArea() {
