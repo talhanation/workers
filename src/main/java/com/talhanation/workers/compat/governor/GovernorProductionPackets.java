@@ -181,6 +181,7 @@ public final class GovernorProductionPackets {
             case "wall_off" -> "The wall is turned off: a gate is a part of the wall";
             case "no_wall" -> "There is no wall template: choose one in the build list first";
             case "no_template" -> "There is no gate template: choose one in the build list";
+            case "water" -> "A gate can not stand in the water or open onto it";
             default -> "A gate can not go there";
         };
     }

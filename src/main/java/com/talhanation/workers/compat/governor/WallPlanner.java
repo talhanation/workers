@@ -17,6 +17,7 @@ import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.ChunkPos;
@@ -1033,27 +1034,41 @@ public final class WallPlanner {
         Map<Direction, List<ChunkPos>> bySide = borderSides(inv);
         CompoundTag player = md.getCompound("playerGates");
         CompoundTag noAuto = md.getCompound("noAutoGate");
+        // one water check for all sides: a coast is flooded once, not once per chunk side
+        SiteFinder.WaterBodies water = new SiteFinder.WaterBodies(inv.level);
+        // the middles of the road tiles, parsed once (not once per chunk of the border)
         CompoundTag roads = md.getCompound("roads");
+        List<double[]> roadMiddles = new ArrayList<>(roads.size());
+        for (String key : roads.getAllKeys()) {
+            if (roads.getInt(key) == RoadPlanner.SKIPPED) continue;
+            long[] tile = RoadPlanner.parse(key);
+            roadMiddles.add(new double[]{RoadPlanner.middle(tile[0]), RoadPlanner.middle(tile[1])});
+        }
         for (Map.Entry<Direction, List<ChunkPos>> entry : bySide.entrySet()) {
             Direction side = entry.getKey();
             boolean own = false;
             for (ChunkPos chunk : entry.getValue()) {
                 String key = chunk.toLong() + ":" + side;
-                if (player.contains(key)) {
+                // a gate of the player that stands in the water now (or was placed before the check) is left out
+                if (player.contains(key) && !gateOnWater(water, inv.level, chunk, side)) {
                     gates.add(key);
                     own = true;
                 }
             }
             if (own || noAuto.contains(side.toString())) continue;
-            ChunkPos best = entry.getValue().get(entry.getValue().size() / 2);
-            double bestDistance = (double) GATE_ROAD_REACH * GATE_ROAD_REACH;
+            // never on the water: of the dry chunk sides the one in the middle, else none on this side
+            List<ChunkPos> dry = new ArrayList<>();
             for (ChunkPos chunk : entry.getValue()) {
+                if (!gateOnWater(water, inv.level, chunk, side)) dry.add(chunk);
+            }
+            if (dry.isEmpty()) continue;
+            ChunkPos best = dry.get(dry.size() / 2);
+            double bestDistance = (double) GATE_ROAD_REACH * GATE_ROAD_REACH;
+            for (ChunkPos chunk : dry) {
                 double[] mid = sideMiddle(chunk, side);
-                for (String key : roads.getAllKeys()) {
-                    if (roads.getInt(key) == RoadPlanner.SKIPPED) continue;
-                    long[] tile = RoadPlanner.parse(key);
-                    double dx = RoadPlanner.middle(tile[0]) - mid[0];
-                    double dz = RoadPlanner.middle(tile[1]) - mid[1];
+                for (double[] road : roadMiddles) {
+                    double dx = road[0] - mid[0];
+                    double dz = road[1] - mid[1];
                     double d = dx * dx + dz * dz;
                     if (d < bestDistance) {
                         bestDistance = d;
@@ -1064,6 +1079,37 @@ public final class WallPlanner {
             gates.add(best.toLong() + ":" + side);
         }
         return gates;
+    }
+
+    /** Columns along the side around the middle of the edge, and how far out and in, that the gate needs dry. */
+    private static final int GATE_HALF_WIDTH = 4;
+    private static final int GATE_OUTSIDE = 2;
+    private static final int GATE_INSIDE = 3;
+
+    /**
+     * Would the gate of this chunk side stand in big water (river, lake, sea), or open onto it? Checks the middle
+     * of the edge, a few blocks outside and inside. An unloaded chunk counts as dry (it is checked again later).
+     */
+    static boolean gateOnWater(ServerLevel level, ChunkPos chunk, Direction side) {
+        return gateOnWater(new SiteFinder.WaterBodies(level), level, chunk, side);
+    }
+
+    /** Like {@link #gateOnWater(ServerLevel, ChunkPos, Direction)}, with a water check shared by several sides. */
+    static boolean gateOnWater(SiteFinder.WaterBodies water, ServerLevel level, ChunkPos chunk, Direction side) {
+        double[] mid = sideMiddle(chunk, side);
+        int mx = Mth.floor(mid[0]);
+        int mz = Mth.floor(mid[1]);
+        Direction along = side.getClockWise();
+        for (int a = -GATE_HALF_WIDTH; a <= GATE_HALF_WIDTH; a++) {
+            // d > 0: outside the claim, d < 0: inside
+            for (int d = -GATE_INSIDE; d <= GATE_OUTSIDE; d++) {
+                int x = mx + along.getStepX() * a + side.getStepX() * d;
+                int z = mz + along.getStepZ() * a + side.getStepZ() * d;
+                if (!level.hasChunk(x >> 4, z >> 4)) return false;
+                if (water.isBig(x, z)) return true;
+            }
+        }
+        return false;
     }
 
     /** The middle of the outer edge of the chunk on that side (block coordinates). */
@@ -1107,6 +1153,8 @@ public final class WallPlanner {
         List<WallLevel> chain = chain(ctx, md);
         if (chain.isEmpty()) return "no_wall";
         if (!inv.containsChunk(chunk.x, chunk.z) || inv.containsChunk(chunk.x + side.getStepX(), chunk.z + side.getStepZ())) return "not_border";
+        // no gate in the water or onto it
+        if (gateOnWater(ctx.getLevel(), chunk, side)) return "water";
         boolean gate = false;
         for (WallLevel level : chain) gate |= hasTemplate(ctx, md, inv, BuildingType.GATE, level);
         if (!gate) return "no_template";

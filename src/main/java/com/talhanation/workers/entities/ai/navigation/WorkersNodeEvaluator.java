@@ -73,9 +73,14 @@ public class WorkersNodeEvaluator extends NodeEvaluator {
     private static final float PATH_BLOCK_BONUS = 2.0F;
     // -----------------------------------------------------------------------
 
+    /** Extra cost per climbed block (climbing is slower than walking), so comparable stairs are preferred. */
+    private static final float CLIMB_MALUS = 4.0F;
+
     private int x;
     private int y;
     private int z;
+    /** The mob climbs ladders and vines (a worker on foot). Set in prepare(). */
+    private boolean climbing;
 
     public WorkersNodeEvaluator() {
         super();
@@ -87,6 +92,7 @@ public class WorkersNodeEvaluator extends NodeEvaluator {
             this.entityHeight = Mth.floor(mob.getBbHeight() + (float) getEntityHeight());
         }
         this.shapedPositions.clear();
+        this.climbing = mob instanceof com.talhanation.workers.entities.AbstractWorkerEntity && !mob.isPassenger() && !mob.isVehicle();
         // Water is traversable but expensive. The real avoidance of WIDE water
         // is done per-node in getNode() via width-scaled cost; a hard 128 here
         // made even a single stream block effectively impassable, so recruits
@@ -137,6 +143,11 @@ public class WorkersNodeEvaluator extends NodeEvaluator {
         }
 
         BlockPos pos = new BlockPos(x, y, z);
+
+        // on a ladder the air below is no fall: he climbs (the fall check made every deep shaft "blocked")
+        if (this.canClimbAt(x, y, z)) {
+            return node;
+        }
 
         // --- fall depth -----------------------------------------------------
         int fall = scanFallDepth(pos);
@@ -341,10 +352,23 @@ public class WorkersNodeEvaluator extends NodeEvaluator {
         this.pathTypesByPosCache.clear();
         this.collisionCache.clear();
         this.shapedPositions.clear();
+        this.climbNodes.clear();
+        this.climbing = false;
         super.done();
     }
 
+    private boolean isJustAboveClimbable() {
+        if (this.mob.onGround() || this.mob.isInWater()) return false;
+        BlockPos feet = this.mob.blockPosition();
+        return this.canClimbAt(feet.getX(), feet.getY() - 1, feet.getZ()) && this.mob.getY() - feet.getY() < 0.5D;
+    }
+
     public Node getStart() {
+        // on a ladder the search below would look downwards for the ground: start where he hangs instead (also right
+        // above the top of a ladder, else the path starts at its bottom and pulls him back)
+        if (this.climbing && (this.mob.onClimbable() || this.isJustAboveClimbable())) {
+            return this.getStartNode(this.mob.blockPosition());
+        }
         BlockPos.MutableBlockPos blockpos$mutableblockpos = new BlockPos.MutableBlockPos();
         int i = this.mob.getBlockY();
         BlockState blockstate = this.level.getBlockState(blockpos$mutableblockpos.set(this.mob.getX(), (double) i, this.mob.getZ()));
@@ -454,8 +478,63 @@ public class WorkersNodeEvaluator extends NodeEvaluator {
             p_77640_[i++] = node7;
         }
 
+        if (this.climbing) {
+            // hanging on a ladder that goes on downwards: no dropping off sideways, down to its bottom first
+            if (this.canClimbAt(p_77641_.x, p_77641_.y, p_77641_.z) && this.canClimbAt(p_77641_.x, p_77641_.y - 1, p_77641_.z)) {
+                i = removeLowerNeighbors(p_77640_, i, p_77641_.y);
+            }
+            i = this.addClimbNeighbors(p_77640_, i, p_77641_);
+        }
         return i;
     }
+
+    // ------------------------------------------------------------------ climbing (like the recruits evaluator)
+
+    /** Ladders, vines etc.: straight up or down within the same column. */
+    private int addClimbNeighbors(Node[] neighbors, int count, Node from) {
+        int x = from.x, y = from.y, z = from.z;
+        // up: feet in a climbable block, the block above climbable too and room for the head
+        if (this.canClimbAt(x, y, z) && this.canClimbAt(x, y + 1, z) && this.isClimbPassable(x, y + this.entityHeight, z)) {
+            Node up = this.getClimbNode(x, y + 1, z);
+            if (this.isNeighborValid(up, from)) neighbors[count++] = up;
+        }
+        // down: the block below is climbable (also from the floor above a trapdoor)
+        if (this.canClimbAt(x, y - 1, z)) {
+            Node down = this.getClimbNode(x, y - 1, z);
+            if (this.isNeighborValid(down, from)) neighbors[count++] = down;
+        }
+        return count;
+    }
+
+    private static int removeLowerNeighbors(Node[] neighbors, int count, int y) {
+        int kept = 0;
+        for (int k = 0; k < count; k++) {
+            if (neighbors[k].y >= y) neighbors[kept++] = neighbors[k];
+        }
+        return kept;
+    }
+
+    private boolean canClimbAt(int x, int y, int z) {
+        return this.climbing && WorkersClimb.canClimbAt(this.level, x, y, z);
+    }
+
+    private boolean isClimbPassable(int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        return this.canClimbAt(x, y, z) || this.level.getBlockState(pos).isPathfindable(this.level, pos, PathComputationType.LAND);
+    }
+
+    /** Climb nodes get the climb malus once (also when the node was made before as a fall). */
+    private Node getClimbNode(int x, int y, int z) {
+        Node node = this.getNode(x, y, z);
+        if (this.climbNodes.add(net.minecraft.core.BlockPos.asLong(x, y, z))) {
+            node.costMalus = Math.max(node.costMalus, 0.0F) + CLIMB_MALUS;
+            if (node.type == BlockPathTypes.BLOCKED) node.type = BlockPathTypes.OPEN;
+        }
+        return node;
+    }
+
+    /** Positions that got the climb malus this search. */
+    private final LongSet climbNodes = new LongOpenHashSet();
 
     protected boolean isNeighborValid(@Nullable Node p_77627_, Node p_77628_) {
         return p_77627_ != null && !p_77627_.closed && (p_77627_.costMalus >= 0.0F || p_77628_.costMalus < 0.0F);
@@ -563,6 +642,11 @@ public class WorkersNodeEvaluator extends NodeEvaluator {
                 }
 
                 if (blockpathtypes == BlockPathTypes.OPEN) {
+                    // stepping onto a ladder / vine (or into the air above one): climb down instead of falling
+                    // (like the recruits evaluator; without this a worker never got into a ladder shaft)
+                    if (this.canClimbAt(p_164726_, p_164727_, p_164728_)) {
+                        return this.getClimbNode(p_164726_, p_164727_, p_164728_);
+                    }
                     int j = 0;
                     int i = p_164727_;
 
@@ -570,6 +654,10 @@ public class WorkersNodeEvaluator extends NodeEvaluator {
                         --p_164727_;
                         if (p_164727_ < this.mob.level().getMinBuildHeight()) {
                             return this.getBlockedNode(p_164726_, i, p_164728_);
+                        }
+
+                        if (this.canClimbAt(p_164726_, p_164727_, p_164728_)) {
+                            return this.getClimbNode(p_164726_, p_164727_, p_164728_);
                         }
 
                         if (j++ >= this.mob.getMaxFallDistance()) {

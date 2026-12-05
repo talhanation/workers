@@ -30,6 +30,8 @@ public class NeededItem {
      * compared, so we use this derived key for equality checks instead.
      */
     @Nullable private Object cachedMatchKey;
+    /** Name in messages when the matcher takes many items (e.g. "Food"), else the first item it takes. */
+    @Nullable public String label;
     private boolean matchKeyResolved;
 
     public NeededItem(Predicate<ItemStack> matcher, int count, boolean required) {
@@ -79,6 +81,11 @@ public class NeededItem {
         return Objects.equals(this.sourceKey, other.sourceKey);
     }
 
+    public NeededItem withLabel(String label) {
+        this.label = label;
+        return this;
+    }
+
     public boolean matches(ItemStack stack) {
         if(stack == null || stack.isEmpty()) return false;
         return matcher.test(stack);
@@ -97,6 +104,7 @@ public class NeededItem {
 
     @Override
     public String toString() {
+        if (label != null) return count + "x " + label;
         Item displayItem = tryExtractSingleItemFromMatcher();
 
         String name = displayItem != null ? new ItemStack(displayItem).getHoverName().getString() : "Unknown Item";

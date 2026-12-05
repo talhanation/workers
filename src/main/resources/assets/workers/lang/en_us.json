@@ -700,5 +700,8 @@
   "chat.workers.merchant_import.done": "%s trades imported, %s skipped",
   "chat.workers.merchant_export.empty": "This merchant has no trades",
   "chat.workers.merchant_export.error": "The trades could not be saved",
-  "chat.workers.merchant_export.done": "%s trades saved to workers/scan/%s"
+  "chat.workers.merchant_export.done": "%s trades saved to workers/scan/%s",
+  "gui.workers.mining.mode.levels_down": "Levels Down",
+  "gui.workers.mining.levelHeight": "Depth: %s",
+  "gui.workers.mining.levels": "Sections: %s"
 }

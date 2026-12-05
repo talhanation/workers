@@ -76,6 +76,16 @@ public final class GovernorPlan {
         RoadPlanner.migrateGrid(md);
         if (md.contains("center")) tag.putLong("center", md.getLong("center"));
         tag.putIntArray("roads", roads(md));
+        // drawn roads one block off the grid: tile x, tile z, shift
+        List<Integer> shifts = new ArrayList<>();
+        CompoundTag shiftTag = md.getCompound(RoadPlanner.SHIFTS);
+        for (String key : shiftTag.getAllKeys()) {
+            long[] tile = RoadPlanner.parse(key);
+            shifts.add((int) tile[0]);
+            shifts.add((int) tile[1]);
+            shifts.add(shiftTag.getInt(key));
+        }
+        tag.putIntArray("roadShifts", shifts);
         // old paths in the claim that are not part of the network: the road tool can take them away
         List<Integer> paths = new ArrayList<>();
         CompoundTag network = md.getCompound("roads");
@@ -203,11 +213,10 @@ public final class GovernorPlan {
         if (owner == null) return list;
         for (AbstractWorkAreaEntity area : WorkAreaIndex.get(ctx.getLevel()).inChunks(AbstractWorkAreaEntity.class, ctx.getClaim().getClaimedChunks())) {
             if (!area.isAlive() || !owner.equals(area.getPlayerUUID())) continue;
-            AABB box = area.getArea();
             CompoundTag out = new CompoundTag();
             out.putString("name", area.getType().getDescriptionId());
-            out.putIntArray("box", new int[]{(int) Math.floor(box.minX), (int) Math.floor(box.minZ),
-                    (int) Math.ceil(box.maxX) - 1, (int) Math.ceil(box.maxZ) - 1});
+            // all its blocks: the corners of the area are blocks themselves (before, the map showed one row less)
+            out.putIntArray("box", area.getFootprint());
             list.add(out);
         }
         return list;

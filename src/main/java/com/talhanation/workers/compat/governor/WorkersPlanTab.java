@@ -123,8 +123,8 @@ public class WorkersPlanTab implements IGovernorTab {
             new Row(Layer.PLOTS, PLOT_PLAYER, true, "plot_player", "Your plot"),
             new Row(Layer.AREAS, AREA, true, "area", "Work area")};
 
-    /** Index into {@link VillageLayout#PLOT_SIZES} of the size to test. */
-    private static int size = 1;
+    /** Index into {@link VillageLayout#PLOT_SIZES} of the size to test: always the small plot. */
+    private static final int size = 0;
     private static final EnumSet<Layer> hidden = EnumSet.noneOf(Layer.class);
     /** The building the player places on the plan, null: not planning. */
     @Nullable
@@ -178,7 +178,8 @@ public class WorkersPlanTab implements IGovernorTab {
      * The plot the player would place: beside the road tile, its facing towards the road. A work area (field,
      * forest) has its corner "x,z" as tile, facing -1 and no road.
      */
-    private record Ghost(String tile, int facing, int[] box, int[] road, byte fit) {
+    /** @param shift blocks a plot beside a road is moved along it */
+    private record Ghost(String tile, int facing, int[] box, int[] road, byte fit, int shift) {
     }
 
     private record Area(String name, int[] box) {
@@ -204,6 +205,8 @@ public class WorkersPlanTab implements IGovernorTab {
     private final List<int[]> fields = new ArrayList<>();
     /** Water at the surface, from the scan of the server (also where the client has no chunk loaded). */
     private final List<int[]> water = new ArrayList<>();
+    /** Shifts of drawn road tiles (key like {@link RoadPlanner#key}), see {@link RoadPlanner#SHIFTS}. */
+    private final Map<String, Integer> roadShifts = new HashMap<>();
     /** Road tiles the player drew (key like {@link RoadPlanner#key}). */
     private final Set<String> drawnRoads = new HashSet<>();
     /** Drawing a road: where the next stretch starts, null before the first click. */
@@ -285,22 +288,7 @@ public class WorkersPlanTab implements IGovernorTab {
     @Override
     public void init(GovernorTabContext ctx) {
         int x = legendX(ctx);
-        int w = (LEGEND_WIDTH - 4) / 3;
-        for (int i = 0; i < SIZE_KEYS.length; i++) {
-            int index = i;
-            int blocks = VillageLayout.PLOT_SIZES[i];
-            ExtendedButton button = new ExtendedButton(x + i * (w + 2), ctx.getTop(), w, 14,
-                    Component.translatableWithFallback("gui.workers.governor.plan.size." + SIZE_KEYS[i], SIZE_KEYS[i].toUpperCase(Locale.ROOT)), b -> {
-                size = index;
-                fit = null;
-                ctx.getScreen().init(Minecraft.getInstance(), ctx.getScreen().width, ctx.getScreen().height);
-            });
-            button.active = size != i;
-            button.setTooltip(Tooltip.create(Component.translatableWithFallback("gui.workers.governor.plan.tooltip.size",
-                    "Where a building of %1$s x %1$s blocks fits", blocks)));
-            ctx.addWidget(button);
-        }
-
+        // the free land is tested for the small plot only (the size buttons are gone)
         // planning: which building the player places on the map
         if (ctx.getData() != source) {
             source = ctx.getData();
@@ -598,8 +586,14 @@ public class WorkersPlanTab implements IGovernorTab {
         int[] l = plan.getIntArray("limits");
         if (l.length == 4) limits = l;
 
+        roadShifts.clear();
+        int[] rs = plan.getIntArray("roadShifts");
+        for (int i = 0; i + 2 < rs.length; i += 3) roadShifts.put(RoadPlanner.key(new long[]{rs[i], rs[i + 1]}), rs[i + 2]);
         int[] r = plan.getIntArray("roads");
-        for (int i = 0; i + 2 < r.length; i += 3) roads.add(new int[]{r[i], r[i + 1], r[i + 2]});
+        // tile x, tile z, state, shift
+        for (int i = 0; i + 2 < r.length; i += 3) {
+            roads.add(new int[]{r[i], r[i + 1], r[i + 2], roadShifts.getOrDefault(RoadPlanner.key(new long[]{r[i], r[i + 1]}), 0)});
+        }
         existingWays.clear();
         for (int i = 0; i + 2 < r.length; i += 3) {
             if (r[i + 2] == GovernorPlan.ROAD_BUILT || r[i + 2] == GovernorPlan.ROAD_UPGRADE) {
@@ -727,7 +721,7 @@ public class WorkersPlanTab implements IGovernorTab {
 
     private List<int[]> roadTiles() {
         List<int[]> list = new ArrayList<>();
-        for (int[] road : roads) list.add(new int[]{road[0], road[1]});
+        for (int[] road : roads) list.add(new int[]{road[0], road[1], road[3]});
         return list;
     }
 
@@ -792,7 +786,7 @@ public class WorkersPlanTab implements IGovernorTab {
         }
         if (!hidden.contains(Layer.ROADS)) {
             for (int[] road : roads) {
-                int[] box = tileBox(road[0], road[1]);
+                int[] box = tileBox(road);
                 switch (road[2]) {
                     case GovernorPlan.ROAD_BUILT -> fill(image, box, ROAD, 0);
                     case GovernorPlan.ROAD_BUILDING -> fill(image, box, ROAD_BUILDING, 0);
@@ -859,9 +853,9 @@ public class WorkersPlanTab implements IGovernorTab {
         return ctx.getLeft() + mapSize(ctx) + LEGEND_GAP;
     }
 
-    /** Top of a legend row: below the size buttons, a small gap between the layers. */
+    /** Top of a legend row: a small gap between the layers. */
     private static int rowY(GovernorTabContext ctx, int row) {
-        int y = ctx.getTop() + 20;
+        int y = ctx.getTop() + 2;
         for (int i = 1; i <= row; i++) y += ROW + (ROWS[i].layer() != ROWS[i - 1].layer() ? 4 : 0);
         return y;
     }
@@ -939,7 +933,7 @@ public class WorkersPlanTab implements IGovernorTab {
         }
         if (ROAD_MODE.equals(planStep)) {
             roadHover(x, z);
-            for (long[] tile : roadPreview) screenOutline(g, frame, tileBox(tile[0], tile[1]), 0xFF000000 | PLOT_PLAYER);
+            for (long[] tile : roadPreview) screenOutline(g, frame, RoadPlanner.box(tile), 0xFF000000 | PLOT_PLAYER);
             return;
         }
         if (planStep != null) {
@@ -1074,6 +1068,24 @@ public class WorkersPlanTab implements IGovernorTab {
         return new int[]{x, z, x + RoadPlanner.TILE - 1, z + RoadPlanner.TILE - 1};
     }
 
+    /** A road of the plan ({tile x, tile z, state, shift}) as the tile with its shift. */
+    private static long[] roadTile(int[] road) {
+        return road.length > 3 && road[3] != 0 ? new long[]{road[0], road[1], road[3]} : new long[]{road[0], road[1]};
+    }
+
+    /** The blocks of a road of the plan. */
+    private static int[] tileBox(int[] road) {
+        return RoadPlanner.box(roadTile(road));
+    }
+
+    /** Key of the road tile (of the network, or an old path) whose blocks hold this block, null: none. */
+    @Nullable
+    private String roadKeyAt(int x, int z) {
+        for (int[] road : roads) if (inside(tileBox(road), x, z)) return RoadPlanner.key(new long[]{road[0], road[1]});
+        String key = RoadPlanner.key(RoadPlanner.tileOf(x, z));
+        return existingWays.contains(key) ? key : null;
+    }
+
     /**
      * Drawing a road: the stretch from the last click to the tile under the mouse, or the tile where it starts.
      * A drawn tile under the mouse can be taken away.
@@ -1082,13 +1094,15 @@ public class WorkersPlanTab implements IGovernorTab {
         roadPreview = List.of();
         removableRoad = null;
         removableWay = null;
-        long[] tile = RoadPlanner.tileOf(x, z);
+        // the road starts with its north west block under the mouse: to the block, one block off the grid if so
+        long[] tile = RoadPlanner.tileAt(x, z);
         hoverLines.add(planName(ROAD_MODE));
         if (roadStart == null) {
             roadPreview = List.of(tile);
             hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.road_start", "Click: start of the road").withStyle(ChatFormatting.GRAY));
-            String key = RoadPlanner.key(tile);
-            int[] box = tileBox(tile[0], tile[1]);
+            String under = roadKeyAt(x, z);
+            String key = under != null ? under : RoadPlanner.key(tile);
+            int[] box = RoadPlanner.box(tile);
             boolean queued = demolishBoxes.stream().anyMatch(q -> overlaps(q, box));
             if (queued) {
                 hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.demolish_queued", "Is being taken away").withStyle(ChatFormatting.RED));
@@ -1103,7 +1117,12 @@ public class WorkersPlanTab implements IGovernorTab {
             }
             return;
         }
-        roadPreview = line(roadStart, tile);
+        // the whole stretch lies on the line of its start (the same shift)
+        int shift = RoadPlanner.shift(roadStart);
+        long[] end = RoadPlanner.tileOf(x - (shift & 1), z - ((shift >> 1) & 1));
+        List<long[]> stretch = new ArrayList<>();
+        for (long[] t : line(roadStart, end)) stretch.add(shift == 0 ? t : new long[]{t[0], t[1], shift});
+        roadPreview = stretch;
         hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.road_length", "%s blocks", roadPreview.size() * RoadPlanner.TILE).withStyle(ChatFormatting.GRAY));
         hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.road_next", "Click: draw to here, right click: stop").withStyle(ChatFormatting.GRAY));
     }
@@ -1178,21 +1197,32 @@ public class WorkersPlanTab implements IGovernorTab {
         int[] bestRoad = null;
         net.minecraft.core.Direction bestFacing = null;
         int[] bestBox = null;
+        int bestShift = 0;
         double bestDistance = Double.MAX_VALUE;
         for (int[] road : roads) {
             if (Math.abs(road[0] - tx) > reach || Math.abs(road[1] - tz) > reach) continue;
             for (net.minecraft.core.Direction facing : net.minecraft.core.Direction.Plane.HORIZONTAL) {
                 // width along the road, depth away from it: turned with the side of the road
-                int[] box = VillageLayout.rect(new long[]{road[0], road[1]}, facing, dims[0], dims[1]);
-                if (!inside(box, x, z)) continue;
-                double dx = RoadPlanner.middle(road[0]) - x;
-                double dz = RoadPlanner.middle(road[1]) - z;
+                long[] roadTile = roadTile(road);
+                int[] plain = VillageLayout.rect(roadTile, facing, dims[0], dims[1]);
+                // along the road the building follows the mouse to the block (at most MAX_SHIFT from the tile)
+                net.minecraft.core.Direction right = facing.getClockWise();
+                int along = right.getStepX() != 0 ? x : z;
+                int middleAlong = right.getStepX() != 0 ? (plain[0] + plain[2]) / 2 : (plain[1] + plain[3]) / 2;
+                int sign = right.getStepX() + right.getStepZ();
+                int shift = Math.max(-VillageLayout.MAX_SHIFT, Math.min(VillageLayout.MAX_SHIFT, (along - middleAlong) * sign));
+                int[] box = VillageLayout.rect(roadTile, facing, dims[0], dims[1], RoadPlanner.TILE, shift);
+                if (!inside(box, x, z) && !inside(plain, x, z)) continue;
+                int[] roadBox = RoadPlanner.box(roadTile);
+                double dx = (roadBox[0] + roadBox[2]) / 2.0 - x;
+                double dz = (roadBox[1] + roadBox[3]) / 2.0 - z;
                 double distance = dx * dx + dz * dz;
                 if (distance >= bestDistance) continue;
                 bestDistance = distance;
                 bestRoad = road;
                 bestFacing = facing;
                 bestBox = box;
+                bestShift = shift;
             }
         }
         if (bestBox == null) {
@@ -1205,8 +1235,8 @@ public class WorkersPlanTab implements IGovernorTab {
                 && !grid.waterNear(bestBox[0], bestBox[1], bestBox[2], bestBox[3], VillageLayout.FISHER_WATER_REACH)) {
             probe = new PlanGrid.Probe(PlanGrid.FIT_NONE, "no_water", 0, 0);
         }
-        int[] roadBox = tileBox(bestRoad[0], bestRoad[1]);
-        ghost = new Ghost(RoadPlanner.key(new long[]{bestRoad[0], bestRoad[1]}), bestFacing.get2DDataValue(), bestBox, roadBox, probe.fit());
+        int[] roadBox = tileBox(bestRoad);
+        ghost = new Ghost(RoadPlanner.key(new long[]{bestRoad[0], bestRoad[1]}), bestFacing.get2DDataValue(), bestBox, roadBox, probe.fit(), bestShift);
         ChatFormatting color = probe.fit() == PlanGrid.FIT_FLAT ? ChatFormatting.GREEN : probe.fit() == PlanGrid.FIT_SHAPE ? ChatFormatting.GOLD : ChatFormatting.RED;
         hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.result." + probe.reason(), resultFallback(probe.reason()),
                 probe.cut(), probe.fill()).withStyle(color));
@@ -1258,7 +1288,7 @@ public class WorkersPlanTab implements IGovernorTab {
                     .withStyle(ChatFormatting.GRAY));
             return;
         }
-        ghost = new Ghost(best[0] + "," + best[1], bestFacing.get2DDataValue(), best, null, bestProbe.fit());
+        ghost = new Ghost(best[0] + "," + best[1], bestFacing.get2DDataValue(), best, null, bestProbe.fit(), 0);
         ChatFormatting color = bestProbe.fit() == PlanGrid.FIT_FLAT ? ChatFormatting.GREEN : ChatFormatting.GOLD;
         hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.result." + bestProbe.reason(), resultFallback(bestProbe.reason()),
                 bestProbe.cut(), bestProbe.fill()).withStyle(color));
@@ -1293,7 +1323,7 @@ public class WorkersPlanTab implements IGovernorTab {
         byte fit = probe.fit();
         // a forest without trees is fine for the player: the lumberjack plants saplings
         if (!field && probe.reason().equals("few_trees")) fit = PlanGrid.FIT_SHAPE;
-        ghost = new Ghost(x0 + "," + z0, -1, box, null, fit);
+        ghost = new Ghost(x0 + "," + z0, -1, box, null, fit, 0);
         ChatFormatting color = fit == PlanGrid.FIT_FLAT ? ChatFormatting.GREEN : fit == PlanGrid.FIT_SHAPE ? ChatFormatting.GOLD : ChatFormatting.RED;
         hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.result." + probe.reason(), resultFallback(probe.reason()), probe.cut())
                 .withStyle(color));
@@ -1338,10 +1368,8 @@ public class WorkersPlanTab implements IGovernorTab {
             }
         }
         if (!hidden.contains(Layer.ROADS)) {
-            int tx = Math.floorDiv(x, RoadPlanner.TILE);
-            int tz = Math.floorDiv(z, RoadPlanner.TILE);
             for (int[] road : roads) {
-                if (road[0] != tx || road[1] != tz) continue;
+                if (!inside(tileBox(road), x, z)) continue;
                 hoverLines.add(Component.translatableWithFallback("gui.workers.governor.plan.road." + road[2], roadFallback(road[2])));
                 return;
             }
@@ -1548,6 +1576,7 @@ public class WorkersPlanTab implements IGovernorTab {
                     for (long[] tile : roadPreview) {
                         if (arg.length() > 0) arg.append(';');
                         arg.append(RoadPlanner.key(tile));
+                        if (RoadPlanner.shift(tile) != 0) arg.append(',').append(RoadPlanner.shift(tile));
                     }
                     send(ctx, GovernorProductionPackets.ADD_ROADS, arg.toString());
                 }
@@ -1582,7 +1611,7 @@ public class WorkersPlanTab implements IGovernorTab {
                 // a work area: its corner only; a plot: road tile and facing; at the coast: corner and facing, no road
                 String arg = ghost.facing() < 0 ? planStep + "|" + ghost.tile()
                         : ghost.road() == null ? planStep + "|" + ghost.tile() + "|" + ghost.facing() + "|free"
-                        : planStep + "|" + ghost.tile() + "|" + ghost.facing();
+                        : planStep + "|" + ghost.tile() + "|" + ghost.facing() + (ghost.shift() != 0 ? "|" + ghost.shift() : "");
                 send(ctx, GovernorProductionPackets.PLACE_PLOT, arg);
                 return true;
             }

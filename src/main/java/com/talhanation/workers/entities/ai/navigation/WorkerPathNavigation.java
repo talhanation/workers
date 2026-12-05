@@ -30,6 +30,8 @@ public class WorkerPathNavigation extends WorkersGroundPathNavigation {
             (range, nodeEvaluator) -> new PathFinder(nodeEvaluator, range);
 
     private final AbstractWorkerEntity worker;
+    /** While true, {@link WorkerClimbGoal} steers the worker on a ladder; the path is still followed. */
+    private boolean climbControlled;
 
     private static final NodeEvaluatorGenerator nodeEvaluatorGenerator = () -> {
         NodeEvaluator nodeEvaluator = new WorkersNodeEvaluator();
@@ -58,8 +60,37 @@ public class WorkerPathNavigation extends WorkersGroundPathNavigation {
         return pathfinderSupplier.apply(range, this.nodeEvaluator);
     }
 
+    /** On a ladder, steered by the climb goal, or hanging right above the top of a ladder. */
+    public boolean isClimbing() {
+        if (this.climbControlled || this.mob.onClimbable()) return true;
+        if (this.mob.onGround()) return false;
+        net.minecraft.core.BlockPos feet = this.mob.blockPosition();
+        return WorkersClimb.canClimbAt(this.level, feet.getX(), feet.getY() - 1, feet.getZ());
+    }
+
+    public void setClimbControlled(boolean climbControlled) {
+        this.climbControlled = climbControlled;
+    }
+
+    @Override
+    protected void moveTowards(net.minecraft.world.phys.Vec3 target) {
+        if (!this.climbControlled) super.moveTowards(target);
+    }
+
+    // also keep following (and making) paths while on a ladder, also in the air right above its top
+    @Override
+    protected boolean canUpdatePath() {
+        return super.canUpdatePath() || this.isClimbing();
+    }
+
     @Override
     public boolean moveTo(double x, double y, double z, double speed) {
+        // no new path in the middle of a climb to the same target: every new path made him stop on the ladder
+        if (this.isClimbing() && this.path != null && !this.path.isDone() && this.path.getTarget() != null
+                && this.path.getTarget().distSqr(net.minecraft.core.BlockPos.containing(x, y, z)) <= 4.0D) {
+            this.speedModifier = speed;
+            return true;
+        }
         // Allow descent up to the evaluator's safe-fall limit so workers (miners
         // especially) can step down to underground targets instead of hugging
         // the surface, then delegate to the unified coordinate moveTo.

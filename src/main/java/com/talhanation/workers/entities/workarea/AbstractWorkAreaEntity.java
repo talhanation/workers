@@ -287,6 +287,21 @@ public abstract class AbstractWorkAreaEntity extends Entity {
         return createArea();
     }
 
+    /**
+     * The corners of {@link #getArea()} are blocks (inclusive, like BlockPos.betweenClosed walks them): this box
+     * covers those blocks whole, for overlap tests with other boxes of whole blocks.
+     */
+    public AABB getBlockBox() {
+        AABB a = getArea();
+        return new AABB(a.minX, a.minY, a.minZ, a.maxX + 1, a.maxY + 1, a.maxZ + 1);
+    }
+
+    /** The blocks of the area seen from above: minX, minZ, maxX, maxZ, all inclusive. */
+    public int[] getFootprint() {
+        AABB a = getArea();
+        return new int[]{(int) Math.floor(a.minX), (int) Math.floor(a.minZ), (int) Math.floor(a.maxX), (int) Math.floor(a.maxZ)};
+    }
+
     /** Lowest corner of the area. Default: the block below the entity (the floor is part of the area). */
     protected BlockPos getAreaStart() {
         return this.getOnPos();
@@ -430,4 +445,4 @@ public abstract class AbstractWorkAreaEntity extends Entity {
     public boolean isCustomNameVisible() {
         return false;
     }
-}
+}

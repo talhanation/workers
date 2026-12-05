@@ -702,5 +702,8 @@
   "chat.workers.merchant_import.done": "%s Trades importiert, %s übersprungen",
   "chat.workers.merchant_export.empty": "Dieser Händler hat keine Trades",
   "chat.workers.merchant_export.error": "Die Trades konnten nicht gespeichert werden",
-  "chat.workers.merchant_export.done": "%s Trades gespeichert in workers/scan/%s"
+  "chat.workers.merchant_export.done": "%s Trades gespeichert in workers/scan/%s",
+  "gui.workers.mining.mode.levels_down": "Ebenen runter",
+  "gui.workers.mining.levelHeight": "Tiefe: %s",
+  "gui.workers.mining.levels": "Abschnitte: %s"
 }

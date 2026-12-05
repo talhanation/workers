@@ -129,6 +129,14 @@ public class MinerWorkGoal extends Goal {
             setState(State.CHECK);
         }
 
+        // levels mode: the ladder down to the current level first, then down to its floor
+        if(state == State.SHAFT){
+            if(this.digShaft()) return;
+            this.blockPos = null;
+            setState(State.DESCEND);
+            return;
+        }
+
         if(minerEntity.tickCount % 5 != 0) return;
         switch(state){
             case SELECT_WORK_AREA ->{
@@ -166,6 +174,12 @@ public class MinerWorkGoal extends Goal {
 
             case PREPARE_MINING -> {
                 this.blockPos = null;
+                MiningArea mine = this.minerEntity.currentMiningArea;
+                // levels mode: a level starts only when its ladder is there, and he is on its floor
+                if(mine.isLevels() && (!mine.isShaftDone(mine.getCurrentLevel()) || !mine.isOnCurrentLevel(minerEntity))){
+                    setState(State.SHAFT);
+                    return;
+                }
 
                 if(this.minerEntity.currentMiningArea.stackToBreak.isEmpty()){
                     this.minerEntity.currentMiningArea.scanBreakArea();
@@ -250,9 +264,41 @@ public class MinerWorkGoal extends Goal {
                 setState(State.PREPARE_MINING);
             }
 
+            case DESCEND -> {
+                MiningArea mine = this.minerEntity.currentMiningArea;
+                BlockPos stand = mine.standPos(mine.getCurrentLevel());
+                if(mine.isOnCurrentLevel(minerEntity)){
+                    minerEntity.getNavigation().stop();
+                    this.moveTarget = null;
+                    setState(State.PREPARE_MINING);
+                    return;
+                }
+                if(this.isStuckMovingTo(stand)){
+                    // he does not get down (the ladder is broken or blocked): he says so once and tries again later
+                    minerEntity.getNavigation().stop();
+                    this.moveTarget = null;
+                    if(!errorMessageDone){
+                        errorMessageDone = true;
+                        minerEntity.notifyOwner(Component.literal(minerEntity.getName().getString() + ": I can not get down the ladder of my mine."));
+                    }
+                    setState(State.SHAFT);
+                    return;
+                }
+                minerEntity.getNavigation().moveTo(stand.getX() + 0.5D, stand.getY(), stand.getZ() + 0.5D, 0.8F);
+            }
+
             case CHECK -> {
                 this.minerEntity.currentMiningArea.scanBreakArea();
                 this.stackToBreak = this.minerEntity.currentMiningArea.stackToBreak;
+
+                // levels mode: the level is dug out, the next one below
+                if(stackToBreak.isEmpty() && this.minerEntity.currentMiningArea.isLevels() && this.minerEntity.currentMiningArea.nextLevel()){
+                    this.lastBreakCount = -1;
+                    this.noProgressChecks = 0;
+                    this.errorMessageDone = false;
+                    setState(State.PREPARE_CLOSE_FLOOR);
+                    return;
+                }
 
                 if(stackToBreak.isEmpty()){
                     setState(State.DONE);
@@ -358,6 +404,106 @@ public class MinerWorkGoal extends Goal {
             return false;
         }
         return minerEntity.tickCount - moveSince > MOVE_STUCK_TICKS;
+    }
+
+    // ------------------------------------------------------------------ levels mode
+
+    /**
+     * Digs the ladder column of the current level from the top down and puts a ladder into every cell (a block
+     * behind it where the wall is open). He stays beside the column while digging, never above the hole.
+     * @return true while there is still something to do
+     */
+    private boolean digShaft() {
+        MiningArea mine = minerEntity.currentMiningArea;
+        Level level = minerEntity.getCommandSenderWorld();
+        Direction facing = mine.ladderFacing();
+        List<BlockPos> cells = mine.shaftCells(mine.getCurrentLevel());
+        int missingLadders = 0;
+        for (BlockPos cell : cells) if (!level.getBlockState(cell).is(Blocks.LADDER)) missingLadders++;
+        if (missingLadders == 0) return false;
+
+        for (BlockPos cell : cells) {
+            BlockState state = level.getBlockState(cell);
+            if (state.is(Blocks.LADDER)) continue;
+
+            // a new level starts only with a ladder in his bag: else he digs down and can not get up again
+            ItemStack ladder = minerEntity.getMatchingItem(stack -> stack.is(Items.LADDER));
+            if (ladder == null) {
+                if (minerEntity.neededItems.stream().noneMatch(n -> n.matches(new ItemStack(Items.LADDER)))) {
+                    minerEntity.addNeededItem(new NeededItem(stack -> stack.is(Items.LADDER), Math.max(missingLadders, 8), true));
+                }
+                minerEntity.getNavigation().stop();
+                return true;
+            }
+
+            // never stand over the hole: a step aside on the same height
+            BlockPos feet = minerEntity.blockPosition();
+            if (feet.getX() == cell.getX() && feet.getZ() == cell.getZ() && feet.getY() > cell.getY()) {
+                BlockPos aside = feet.relative(facing).relative(facing.getClockWise());
+                minerEntity.getNavigation().moveTo(aside.getX() + 0.5D, aside.getY(), aside.getZ() + 0.5D, 0.8F);
+                return true;
+            }
+            // too far down for his reach: he climbs down the ladders that are already there
+            if (minerEntity.distanceToSqr(cell.getCenter()) > MINING_REACH_SQR) {
+                BlockPos above = cell.above();
+                if (this.isStuckMovingTo(above)) {
+                    // he does not get there: tries again (the level waits for its ladder)
+                    minerEntity.getNavigation().stop();
+                    this.moveTarget = null;
+                    return true;
+                }
+                minerEntity.getNavigation().moveTo(above.getX() + 0.5D, above.getY(), above.getZ() + 0.5D, 0.8F);
+                return true;
+            }
+            this.blockPos = cell;
+            FluidState fluid = level.getFluidState(cell);
+            boolean water = fluid.is(net.minecraft.tags.FluidTags.WATER);
+            boolean free = state.isAir() || water || (state.canBeReplaced() && fluid.isEmpty());
+
+            if (!free) {
+                if (!fluid.isEmpty()) {
+                    // lava: closed first, then dug out
+                    placeFill(cell);
+                    return true;
+                }
+                this.minerEntity.changeTool(state);
+                this.minerEntity.mineBlock(cell);
+                this.minerEntity.swing(InteractionHand.MAIN_HAND);
+                return true;
+            }
+            if (minerEntity.tickCount % 5 != 0) return true;
+
+            // the ladder needs a wall behind it
+            BlockPos wall = cell.relative(facing.getOpposite());
+            if (!level.getBlockState(wall).isFaceSturdy(level, wall, facing)) {
+                placeFill(wall);
+                return true;
+            }
+            BlockState ladderState = Blocks.LADDER.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LadderBlock.FACING, facing)
+                    .setValue(net.minecraft.world.level.block.LadderBlock.WATERLOGGED, water && fluid.isSource());
+            level.setBlockAndUpdate(cell, ladderState);
+            level.playSound(null, cell, SoundEvents.LADDER_PLACE, SoundSource.BLOCKS, 1.0F, 1.0F);
+            ladder.shrink(1);
+            minerEntity.swing(InteractionHand.MAIN_HAND);
+            return true;
+        }
+        return false;
+    }
+
+    /** Puts the fill block of the area there (asks for it if he has none). */
+    private void placeFill(BlockPos pos) {
+        ItemStack fill = minerEntity.currentMiningArea.getFillItem();
+        ItemStack stack = minerEntity.getMatchingItem(itemStack -> itemStack.is(fill.getItem()));
+        if (stack == null || !(stack.getItem() instanceof BlockItem blockItem)) {
+            minerEntity.addNeededItem(new NeededItem(itemStack -> itemStack.is(fill.getItem()), 16, true));
+            return;
+        }
+        if (minerEntity.tickCount % 5 != 0) return;
+        minerEntity.getCommandSenderWorld().setBlockAndUpdate(pos, blockItem.getBlock().defaultBlockState());
+        minerEntity.getCommandSenderWorld().playSound(null, pos, SoundEvents.STONE_PLACE, SoundSource.BLOCKS, 1.0F, 1.0F);
+        stack.shrink(1);
+        minerEntity.swing(InteractionHand.MAIN_HAND);
     }
 
     private boolean isMiningAreaAvailable() {
@@ -597,8 +743,12 @@ public class MinerWorkGoal extends Goal {
         PREPARE_MINING,
         MINING,
         CHECK,
+        /** Levels mode: digging the ladder column of the current level and putting the ladders in. */
+        SHAFT,
+        /** Levels mode: climbing down the ladder to the floor of the current level. */
+        DESCEND,
         DONE,
         ERROR
 
     }
-}
+}

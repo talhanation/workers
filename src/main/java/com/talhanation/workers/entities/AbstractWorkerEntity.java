@@ -88,6 +88,11 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         this.goalSelector.removeAllGoals(g -> g instanceof RecruitsDoorInteractGoal);
         this.goalSelector.addGoal(6, new WorkerOpenDoorGoal(this, true));
 
+        // the same for ladders: the recruits climb goal only steers on a RecruitPathNavigation; the worker copy
+        // steers on the worker navigation, whose node evaluator also plans the way over ladders
+        this.goalSelector.removeAllGoals(g -> g instanceof com.talhanation.recruits.entities.ai.navigation.RecruitClimbGoal);
+        this.goalSelector.addGoal(0, new com.talhanation.workers.entities.ai.navigation.WorkerClimbGoal(this));
+
         this.goalSelector.removeGoal(new MoveTowardsTargetGoal(this, 0.9D, 32.0F));
     }
 
@@ -173,9 +178,28 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         boolean hungry = noUpkeep && this.needsToEat() && !this.hasFoodInInv();
         boolean asked = false;
         for (NeededItem need : neededItems) if (FOOD_REQUEST.equals(need.getMatchKey())) asked = true;
-        if (hungry && !asked) addNeededItem(new NeededItem(this::canEatItemStack, FOOD_FETCH, true, FOOD_REQUEST, FOOD_REQUEST));
-        else if (!hungry && asked) neededItems.removeIf(need -> FOOD_REQUEST.equals(need.getMatchKey()));
+        if (!hungry) {
+            if (asked) neededItems.removeIf(need -> FOOD_REQUEST.equals(need.getMatchKey()));
+            foodAsked = false;
+            return;
+        }
+        if (asked) return;
+        // asked before and still nothing to eat: no storage had food. He works on (an open need stops all work)
+        // and asks again later, else he would search the storages again and again and never work
+        if (foodAsked) {
+            foodAsked = false;
+            foodPauseUntil = this.tickCount + FOOD_RETRY_TICKS;
+            return;
+        }
+        if (this.tickCount < foodPauseUntil) return;
+        addNeededItem(new NeededItem(this::canEatItemStack, FOOD_FETCH, true, FOOD_REQUEST, FOOD_REQUEST).withLabel("Food"));
+        foodAsked = true;
     }
+
+    /** Ticks a hungry worker works on before he looks for food again after none was found. */
+    private static final int FOOD_RETRY_TICKS = 20 * 60 * 3;
+    private boolean foodAsked;
+    private int foodPauseUntil;
     @Override
     public boolean wantsToPickUp(ItemStack itemStack) {
         if(wantsToKeep(itemStack)) return true;

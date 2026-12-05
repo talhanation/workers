@@ -44,6 +44,20 @@ public class MinerEntity extends AbstractWorkerEntity{
     protected void registerGoals() {
         super.registerGoals();
         this.goalSelector.addGoal(0, new MinerWorkGoal(this));
+        // the miner moves like a recruit: recruits navigation, climb goal and door goal (see createNavigation)
+        this.goalSelector.removeAllGoals(g -> g instanceof com.talhanation.workers.entities.ai.navigation.WorkerClimbGoal
+                || g instanceof com.talhanation.workers.entities.ai.navigation.WorkerOpenDoorGoal);
+        this.goalSelector.addGoal(0, new com.talhanation.recruits.entities.ai.navigation.RecruitClimbGoal(this));
+        this.goalSelector.addGoal(6, new com.talhanation.recruits.entities.ai.navigation.RecruitsOpenDoorGoal(this, true) {});
+    }
+
+    /**
+     * The navigation of the recruits: its node evaluator plans the way over ladders and the recruits climb goal steers
+     * on it, so the miner gets down and up the ladder of a levels mine like a recruit does.
+     */
+    @Override
+    protected net.minecraft.world.entity.ai.navigation.PathNavigation createNavigation(Level level) {
+        return new com.talhanation.recruits.entities.ai.navigation.RecruitPathNavigation(this, level);
     }
 
     public static AttributeSupplier.Builder setAttributes() {
@@ -62,7 +76,7 @@ public class MinerEntity extends AbstractWorkerEntity{
     public SpawnGroupData finalizeSpawn(ServerLevelAccessor world, DifficultyInstance difficultyInstance, MobSpawnType reason, @Nullable SpawnGroupData data, @Nullable CompoundTag nbt) {
         RandomSource randomsource = world.getRandom();
         SpawnGroupData ilivingentitydata = super.finalizeSpawn(world, difficultyInstance, reason, data, nbt);
-        ((WorkersGroundPathNavigation)this.getNavigation()).setCanOpenDoors(true);
+        if (this.getNavigation() instanceof AsyncGroundPathNavigation navigation) navigation.setCanOpenDoors(true);
         this.populateDefaultEquipmentEnchantments(randomsource, difficultyInstance);
 
         this.initSpawn();
@@ -117,6 +131,12 @@ public class MinerEntity extends AbstractWorkerEntity{
             return items <= 1;
         }
 
+        // ladders for a levels mine: a stack stays in his bag (his way up and down)
+        if (itemStack.is(Items.LADDER)) {
+            int items = countMatchingStacks(stack -> stack.is(Items.LADDER));
+            return items <= 1;
+        }
+
         return super.wantsToKeep(itemStack);
     }
     public boolean wantsToPickUp(ItemStack itemStack) {
@@ -160,6 +180,8 @@ public class MinerEntity extends AbstractWorkerEntity{
     public boolean shouldIgnoreBlock(BlockState blockState) {
         ResourceLocation id = ForgeRegistries.BLOCKS.getKey(blockState.getBlock());
         if(id == null) return false;
+        // ladders are never dug away (the way down a levels mine)
+        if(blockState.is(net.minecraft.world.level.block.Blocks.LADDER)) return true;
         return (WorkersServerConfig.MinerIgnore.get().contains(id.toString()) || !canBreakBlock(blockState));
     }
 

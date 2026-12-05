@@ -107,7 +107,7 @@ public class GovernorBuildEvents {
         double bestDistance = Double.MAX_VALUE;
         for (net.minecraft.core.BlockPos pos : net.minecraft.core.BlockPos.betweenClosed(
                 (int) Math.floor(box.minX), (int) Math.floor(box.minY), (int) Math.floor(box.minZ),
-                (int) Math.ceil(box.maxX) - 1, (int) Math.ceil(box.maxY) - 1, (int) Math.ceil(box.maxZ) - 1)) {
+                (int) Math.floor(box.maxX), (int) Math.floor(box.maxY), (int) Math.floor(box.maxZ))) {
             net.minecraft.world.level.block.Block block = level.getBlockState(pos).getBlock();
             boolean chest = block instanceof net.minecraft.world.level.block.ChestBlock;
             if (!chest && !(block instanceof net.minecraft.world.level.block.BarrelBlock)) continue;

@@ -24,6 +24,12 @@ public class KitchenAreaScreen extends WorkAreaScreen {
     private static final MutableComponent TEXT_NAME_HINT       = Component.translatable("entity.workers.kitchen");
     private static final MutableComponent TEXT_USE_STORAGE     = Component.translatable("gui.workers.checkbox.useStorage");
     private static final MutableComponent TOOLTIP_USE_STORAGE  = Component.translatable("gui.workers.checkbox.tooltip.useStorageKitchen");
+    private static final Component TEXT_FEED_RECRUITS    = Component.translatableWithFallback("gui.workers.checkbox.feedRecruits", "Feed recruits");
+    private static final Component TOOLTIP_FEED_RECRUITS = Component.translatableWithFallback("gui.workers.checkbox.tooltip.feedRecruits",
+            "Hungry recruits nearby take food from this kitchen when they have none, without it being their upkeep.");
+    private static final Component TEXT_FEED_WORKERS     = Component.translatableWithFallback("gui.workers.checkbox.feedWorkers", "Feed workers");
+    private static final Component TOOLTIP_FEED_WORKERS  = Component.translatableWithFallback("gui.workers.checkbox.tooltip.feedWorkers",
+            "Hungry workers nearby take food from this kitchen when they have none, without it being their upkeep.");
 
     public final KitchenArea kitchenArea;
     private RecruitsCheckBox feedVillagersCheckBox;
@@ -31,6 +37,8 @@ public class KitchenAreaScreen extends WorkAreaScreen {
     private String areaName;
     private boolean feedVillagers;
     private boolean useStorage;
+    private boolean feedRecruits;
+    private boolean feedWorkers;
     private String cookName;
     private int freeSlots;
     private int totalSlots;
@@ -40,6 +48,8 @@ public class KitchenAreaScreen extends WorkAreaScreen {
         this.kitchenArea    = kitchenArea;
         this.feedVillagers = kitchenArea.getFeedVillagers();
         this.useStorage    = kitchenArea.getUseStorage();
+        this.feedRecruits  = kitchenArea.getFeedRecruits();
+        this.feedWorkers   = kitchenArea.getFeedWorkers();
         this.areaName       = kitchenArea.getCustomName() != null ? kitchenArea.getCustomName().getString() : "";
     }
 
@@ -86,7 +96,10 @@ public class KitchenAreaScreen extends WorkAreaScreen {
         addRenderableWidget(new BlackShowingTextField(bx + w / 2, by + 50, w / 2, h,
                 Component.literal("" + this.freeSlots + " / " + this.totalSlots)));
 
-        feedVillagersCheckBox = new RecruitsCheckBox(bx, by + 75, w, h,
+        // the options in two columns: feeding villagers, recruits and workers, using the storage
+        int leftX  = x - w - 2;
+        int rightX = x + 2;
+        feedVillagersCheckBox = new RecruitsCheckBox(leftX, by + 75, w, h,
                 TEXT_FEED_VILLAGERS,
                 feedVillagers,
                 bool -> {
@@ -96,7 +109,7 @@ public class KitchenAreaScreen extends WorkAreaScreen {
         feedVillagersCheckBox.setTooltip(Tooltip.create(TOOLTIP_FEED_VILLAGERS));
         addRenderableWidget(feedVillagersCheckBox);
 
-        RecruitsCheckBox useStorageCheckBox = new RecruitsCheckBox(bx, by + 97, w, h,
+        RecruitsCheckBox useStorageCheckBox = new RecruitsCheckBox(leftX, by + 97, w, h,
                 TEXT_USE_STORAGE,
                 useStorage,
                 bool -> {
@@ -105,10 +118,30 @@ public class KitchenAreaScreen extends WorkAreaScreen {
                 });
         useStorageCheckBox.setTooltip(Tooltip.create(TOOLTIP_USE_STORAGE));
         addRenderableWidget(useStorageCheckBox);
+
+        RecruitsCheckBox feedRecruitsCheckBox = new RecruitsCheckBox(rightX, by + 75, w, h,
+                TEXT_FEED_RECRUITS,
+                feedRecruits,
+                bool -> {
+                    this.feedRecruits = bool;
+                    sendMessage();
+                });
+        feedRecruitsCheckBox.setTooltip(Tooltip.create(TOOLTIP_FEED_RECRUITS));
+        addRenderableWidget(feedRecruitsCheckBox);
+
+        RecruitsCheckBox feedWorkersCheckBox = new RecruitsCheckBox(rightX, by + 97, w, h,
+                TEXT_FEED_WORKERS,
+                feedWorkers,
+                bool -> {
+                    this.feedWorkers = bool;
+                    sendMessage();
+                });
+        feedWorkersCheckBox.setTooltip(Tooltip.create(TOOLTIP_FEED_WORKERS));
+        addRenderableWidget(feedWorkersCheckBox);
     }
 
     public void sendMessage() {
-        WorkersMain.SIMPLE_CHANNEL.sendToServer(new MessageUpdateKitchenArea(kitchenArea.getUUID(), feedVillagers, useStorage));
+        WorkersMain.SIMPLE_CHANNEL.sendToServer(new MessageUpdateKitchenArea(kitchenArea.getUUID(), feedVillagers, useStorage, feedRecruits, feedWorkers));
     }
 
     @Override

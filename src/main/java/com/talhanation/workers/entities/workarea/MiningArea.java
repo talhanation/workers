@@ -36,6 +36,13 @@ public class MiningArea extends AbstractWorkAreaEntity {
     public static final EntityDataAccessor<ItemStack> FILL_ITEM = SynchedEntityData.defineId(MiningArea.class, EntityDataSerializers.ITEM_STACK);
     public static final EntityDataAccessor<Integer> MODE = SynchedEntityData.defineId(MiningArea.class, EntityDataSerializers.INT);
     public static final EntityDataAccessor<Boolean> KEEP_ON = SynchedEntityData.defineId(MiningArea.class, EntityDataSerializers.BOOLEAN);
+    /** Levels mode: no longer used (the depth is the y size), kept for older saves. */
+    public static final EntityDataAccessor<Integer> LEVEL_COUNT = SynchedEntityData.defineId(MiningArea.class, EntityDataSerializers.INT);
+    /** Levels mode: the mine is at most this many levels (rows) deep, then it is done. */
+    public static final int MAX_LEVEL_HEIGHT = 16;
+    public static final int MAX_LEVELS = 32;
+    /** Levels mode: the level being dug now (0 = the top one). */
+    private int currentLevel;
     public Stack<BlockPos> stackToPlace = new Stack<>();
     public Stack<BlockPos> stackToBreak = new Stack<>();
 
@@ -51,6 +58,7 @@ public class MiningArea extends AbstractWorkAreaEntity {
         this.entityData.define(FILL_ITEM, new ItemStack(Blocks.COBBLESTONE));
         this.entityData.define(MODE, MiningMode.CUSTOM.getIndex());
         this.entityData.define(KEEP_ON, false);
+        this.entityData.define(LEVEL_COUNT, 4);
     }
 
     @Override
@@ -64,6 +72,8 @@ public class MiningArea extends AbstractWorkAreaEntity {
         }
         this.setMode(tag.getInt("miningMode"));
         this.setKeepOn(tag.getBoolean("keepOn"));
+        if (tag.contains("levelCount")) this.setLevelCount(tag.getInt("levelCount"));
+        this.currentLevel = tag.getInt("currentLevel");
     }
 
     @Override
@@ -75,6 +85,8 @@ public class MiningArea extends AbstractWorkAreaEntity {
         tag.put("fillItem", this.getFillItem().save(new CompoundTag()));
         tag.putInt("miningMode", this.getMode().getIndex());
         tag.putBoolean("keepOn", this.getKeepOn());
+        tag.putInt("levelCount", this.getLevelCount());
+        tag.putInt("currentLevel", this.currentLevel);
     }
 
     @Override
@@ -110,6 +122,14 @@ public class MiningArea extends AbstractWorkAreaEntity {
             default    -> { fwdX = +1; fwdZ = 0;  sideX = 0;  sideZ = +1; }//EAST
         }
 
+        if (isLevels()) {
+            // from the ground the area stands on down to the floor of its last level
+            BlockPos start = this.getOnPos();
+            int bottom = levelRows(getTotalLevels() - 1)[1];
+            BlockPos end = new BlockPos(start.getX() + fwdX * width + sideX * depth, bottom, start.getZ() + fwdZ * width + sideZ * depth);
+            return new AABB(start, end);
+        }
+
         if (isStairs()) {
             int yReach = (getMode() == MiningMode.STAIRS_UP) ? (height - 1) : -(height - 1);
             BlockPos start = (getMode() == MiningMode.STAIRS_UP) ? getOnPos().above() : getOnPos().above(3);
@@ -138,6 +158,115 @@ public class MiningArea extends AbstractWorkAreaEntity {
     public boolean isStairs() {
         MiningMode mode = getMode();
         return mode == MiningMode.STAIRS_DOWN || mode == MiningMode.STAIRS_UP;
+    }
+
+    // ------------------------------------------------------------------ levels mode
+
+    public boolean isLevels() {
+        return getMode() == MiningMode.LEVELS_DOWN;
+    }
+
+    public int getLevelCount() {
+        return this.entityData.get(LEVEL_COUNT);
+    }
+
+    public void setLevelCount(int count) {
+        this.entityData.set(LEVEL_COUNT, Math.max(1, Math.min(MAX_LEVELS, count)));
+    }
+
+    /**
+     * All levels of the mine: the y size of the area (1 to 16). A level is one row of the whole footprint (the
+     * first 16x1x16 at the ground, the next one below ...), each with a ladder down to it.
+     */
+    public int getTotalLevels() {
+        return Math.max(1, Math.min(MAX_LEVEL_HEIGHT, getHeightSize()));
+    }
+
+    public int getCurrentLevel() {
+        return currentLevel;
+    }
+
+    /**
+     * The rows of a level: {top y, bottom y, Integer.MIN_VALUE (no ceiling)}. A level is one row; the top one is
+     * the ground the area stands on, every next one the row below.
+     */
+    public int[] levelRows(int level) {
+        int y = this.getOnPos().getY() - level;
+        return new int[]{y, y, Integer.MIN_VALUE};
+    }
+
+    /** A ladder hangs on this block: it is never dug away, else the ladder falls off. */
+    public static boolean holdsLadder(Level level, BlockPos pos) {
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            BlockState state = level.getBlockState(pos.relative(dir));
+            if (state.is(Blocks.LADDER) && state.getValue(LadderBlock.FACING) == dir) return true;
+        }
+        return false;
+    }
+
+    /** The current level is not too deep for the world (bedrock and a few rows above it stay). */
+    private boolean levelFits(int level) {
+        return levelRows(level)[1] > this.getCommandSenderWorld().getMinBuildHeight() + 5;
+    }
+
+    /** The blocks of the current level (whole footprint, its rows only). */
+    public AABB currentLevelBox() {
+        AABB all = this.getArea();
+        int[] rows = levelRows(currentLevel);
+        return new AABB(all.minX, rows[1], all.minZ, all.maxX, rows[0], all.maxZ);
+    }
+
+    /** Column of the ladder: the corner where the area stands, the ladder hangs on the wall behind it. */
+    public BlockPos ladderColumn(int y) {
+        BlockPos on = this.getOnPos();
+        return new BlockPos(on.getX(), y, on.getZ());
+    }
+
+    /** The ladder faces into the area: the direction the area runs. */
+    public Direction ladderFacing() {
+        return getFacing();
+    }
+
+    /** The cells of the ladder down to the bottom of the level, top first (through its safety ceiling too). */
+    public java.util.List<BlockPos> shaftCells(int level) {
+        int[] rows = levelRows(level);
+        java.util.List<BlockPos> cells = new java.util.ArrayList<>();
+        int top = rows[2] != Integer.MIN_VALUE ? rows[2] : rows[0];
+        for (int y = top; y >= rows[1]; y--) cells.add(ladderColumn(y));
+        return cells;
+    }
+
+    /** Every cell of the ladder down to this level has its ladder. */
+    public boolean isShaftDone(int level) {
+        for (BlockPos cell : shaftCells(level)) {
+            if (!this.getCommandSenderWorld().getBlockState(cell).is(Blocks.LADDER)) return false;
+        }
+        return true;
+    }
+
+    /** Where the miner stands to dig a level: at the foot of its ladder. */
+    public BlockPos standPos(int level) {
+        return ladderColumn(levelRows(level)[1]);
+    }
+
+    /** The miner is on the floor of the current level (inside the footprint, at its height). */
+    public boolean isOnCurrentLevel(net.minecraft.world.entity.Entity entity) {
+        int[] rows = levelRows(currentLevel);
+        int y = entity.blockPosition().getY();
+        if (y < rows[1] || y > rows[0]) return false;
+        AABB box = this.getArea();
+        return entity.getX() >= box.minX - 0.5D && entity.getX() <= box.maxX + 1.5D && entity.getZ() >= box.minZ - 0.5D && entity.getZ() <= box.maxZ + 1.5D;
+    }
+
+    /** The current level is done: on to the next. False if it was the last one (or the world ends below). */
+    public boolean nextLevel() {
+        // after the last level the mine is done (also with "keep on")
+        if (currentLevel + 1 >= getTotalLevels()) return false;
+        if (!levelFits(currentLevel + 1)) return false;
+        currentLevel++;
+        this.stackToBreak.clear();
+        this.stackToPlace.clear();
+        return true;
     }
 
     public int getHeightOffset() {
@@ -212,6 +341,7 @@ public class MiningArea extends AbstractWorkAreaEntity {
     @Override
     protected void onAreaChanged() {
         // the time stays: the screens raise it after a move so the area is taken next
+        this.currentLevel = 0;
         this.stackToBreak.clear();
         this.stackToPlace.clear();
         this.setDone(false);
@@ -225,6 +355,18 @@ public class MiningArea extends AbstractWorkAreaEntity {
 
         Level level = this.getCommandSenderWorld();
         boolean stairs = isStairs();
+
+        if (isLevels()) {
+            // only the rows of the current level; the ladder column is dug (and laddered) before
+            BlockPos.betweenClosedStream(currentLevelBox()).forEach(pos -> {
+                BlockState state = level.getBlockState(pos);
+                if (!state.isAir() && level.getFluidState(pos).isEmpty() && !isAir(state) && !shouldIgnore(state)
+                        && !holdsLadder(level, pos)) {
+                    stackToBreak.push(pos.immutable());
+                }
+            });
+            return;
+        }
 
         BlockPos.betweenClosedStream(area).forEach(pos -> {
             BlockState state = level.getBlockState(pos);
@@ -289,8 +431,8 @@ public class MiningArea extends AbstractWorkAreaEntity {
     }
 
     public boolean shouldIgnore(BlockState state){
-        // the torches the miner placed himself
-        if (state.is(Blocks.TORCH) || state.is(Blocks.WALL_TORCH)) return true;
+        // the torches the miner placed himself, and the ladders of a levels mine
+        if (state.is(Blocks.TORCH) || state.is(Blocks.WALL_TORCH) || state.is(Blocks.LADDER)) return true;
         ResourceLocation id = ForgeRegistries.BLOCKS.getKey(state.getBlock());
         if(id == null) return false;
         return WorkersServerConfig.MinerIgnore.get().contains(id.toString());
@@ -308,10 +450,13 @@ public class MiningArea extends AbstractWorkAreaEntity {
 
         Level level = this.getCommandSenderWorld();
 
-        getWallBlocks(area, 3).forEach(pos -> {
+        // levels: beside the current level only, the safety ceilings stay whole
+        AABB scanBox = isLevels() ? currentLevelBox() : area;
+        getWallBlocks(scanBox, 3).forEach(pos -> {
             BlockState state = level.getBlockState(pos);
+            if (isLevels() && (pos.getY() < scanBox.minY || pos.getY() > scanBox.maxY)) return;
 
-            if (isOre(state) && hasAirNeighbor(pos, level)) {
+            if (isOre(state) && hasAirNeighbor(pos, level) && !holdsLadder(level, pos)) {
                 stackToBreak.push(pos.immutable());
             }
         });
@@ -347,11 +492,13 @@ public class MiningArea extends AbstractWorkAreaEntity {
             return;
         }
 
-        boolean closeFloor = getCloseFloor();
+        boolean closeFloor = getCloseFloor() && !isLevels();
         boolean closeFluids = getCloseFluids();
         if (!closeFloor && !closeFluids) return;
+        if (isLevels()) area = currentLevelBox();
+        final AABB box = area;
 
-        getWallBlocks(area, 1).forEach(pos -> {
+        getWallBlocks(box, 1).forEach(pos -> {
             BlockState state = level.getBlockState(pos);
             FluidState fluidState = level.getFluidState(pos);
 
@@ -361,7 +508,7 @@ public class MiningArea extends AbstractWorkAreaEntity {
             }
 
             // Holes in the floor below the area are filled when "close floor" is on.
-            if (pos.getY() == area.minY - 1) {
+            if (pos.getY() == box.minY - 1) {
                 if (closeFloor && state.isAir()) {
                     stackToPlace.push(pos.immutable());
                 }
@@ -373,7 +520,7 @@ public class MiningArea extends AbstractWorkAreaEntity {
 
         // Fluid sources inside the area are sealed when "close fluids" is on.
         if (closeFluids) {
-            BlockPos.betweenClosedStream(area).forEach(pos -> {
+            BlockPos.betweenClosedStream(box).forEach(pos -> {
                 FluidState fluidState = level.getFluidState(pos);
                 if (fluidState.isSource()) {
                     stackToPlace.push(pos.immutable());
@@ -384,7 +531,8 @@ public class MiningArea extends AbstractWorkAreaEntity {
 
     @Override
     public void setDone(boolean b) {
-        if(this.getKeepOn()) return;
+        // a levels mine ends at its depth
+        if(this.getKeepOn() && !isLevels()) return;
 
         super.setDone(b);
     }
@@ -423,7 +571,9 @@ public class MiningArea extends AbstractWorkAreaEntity {
     public enum MiningMode {
         CUSTOM(0),
         STAIRS_DOWN(1),
-        STAIRS_UP(2);
+        STAIRS_UP(2),
+        /** Down one row (level) after the other, a ladder for each, at most 16 deep. */
+        LEVELS_DOWN(3);
 
         private final int index;
         MiningMode(int index){
@@ -448,4 +598,4 @@ public class MiningArea extends AbstractWorkAreaEntity {
 
 
     }
-}
+}

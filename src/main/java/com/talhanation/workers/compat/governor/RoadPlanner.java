@@ -100,13 +100,13 @@ public final class RoadPlanner {
 
         List<long[]> planned = new ArrayList<>();
         for (String key : roads.getAllKeys()) {
-            if (roads.getInt(key) == PLANNED) planned.add(parse(key));
+            if (roads.getInt(key) == PLANNED) planned.add(withShift(md, parse(key)));
         }
         // the tile nearest to the center first, so the roads grow outwards
         planned.sort(Comparator.comparingDouble(t -> sqr(middle(t[0]) - center.getX()) + sqr(middle(t[1]) - center.getZ())));
 
         for (long[] first : planned) {
-            Integer firstY = buildY(inv.level, roads, first);
+            Integer firstY = buildY(inv.level, roads, md, first);
             if (firstY == null) {
                 roads.putInt(key(first), SKIPPED);
                 continue;
@@ -118,9 +118,11 @@ public final class RoadPlanner {
                 List<long[]> run = new ArrayList<>();
                 run.add(first);
                 for (int i = 1; i < MAX_SEGMENT; i++) {
-                    long[] t = {first[0] + (long) dir.getStepX() * i, first[1] + (long) dir.getStepZ() * i};
+                    long[] t = withShift(md, new long[]{first[0] + (long) dir.getStepX() * i, first[1] + (long) dir.getStepZ() * i});
                     if (roads.getInt(key(t)) != PLANNED || !roads.contains(key(t))) break;
-                    Integer y = buildY(inv.level, roads, t);
+                    // one segment lies on one line: a tile shifted otherwise starts its own
+                    if (shift(t) != shift(first)) break;
+                    Integer y = buildY(inv.level, roads, md, t);
                     if (y == null || y.intValue() != firstY.intValue()) break;
                     run.add(t);
                 }
@@ -135,8 +137,8 @@ public final class RoadPlanner {
             int depth = nbt.getInt("depth");
             int height = Math.max(1, nbt.getInt("height"));
             Direction right = facing.getClockWise();
-            int minX = (int) first[0] * TILE;
-            int minZ = (int) first[1] * TILE;
+            int minX = minX(first);
+            int minZ = minZ(first);
             int x = start(minX, minX + TILE - 1, facing.getStepX(), right.getStepX());
             int z = start(minZ, minZ + TILE - 1, facing.getStepZ(), right.getStepZ());
             BlockPos origin = new BlockPos(x, firstY, z);
@@ -212,7 +214,8 @@ public final class RoadPlanner {
         // built and building tiles stay: they are real roads; except found paving the thinning left out (a wide road)
         for (String key : old.getAllKeys()) {
             int s = old.getInt(key);
-            if (s == BUILT && found.containsKey(key) && !adopted.containsKey(key)) continue;
+            // (a drawn road off the grid stays: the scan sees it on two rows of tiles and may keep the other one)
+            if (s == BUILT && found.containsKey(key) && !adopted.containsKey(key) && !md.getCompound(SHIFTS).contains(key)) continue;
             if ((s == BUILT || s == BUILDING) && inClaim(inv, parse(key))) roads.putInt(key, s);
         }
         // what was there before the Governor: paving stays as it is, dirt paths get the road template
@@ -331,8 +334,8 @@ public final class RoadPlanner {
     }
 
     private static boolean inClaim(ClaimInventory inv, long[] tile) {
-        int minX = (int) tile[0] * TILE;
-        int minZ = (int) tile[1] * TILE;
+        int minX = minX(tile);
+        int minZ = minZ(tile);
         return inv.containsChunk(minX >> 4, minZ >> 4) && inv.containsChunk((minX + TILE - 1) >> 4, (minZ + TILE - 1) >> 4);
     }
 
@@ -344,12 +347,12 @@ public final class RoadPlanner {
      * Null if the tile can not be built, see {@link #ground}.
      */
     @Nullable
-    private static Integer buildY(ServerLevel level, CompoundTag roads, long[] tile) {
+    private static Integer buildY(ServerLevel level, CompoundTag roads, CompoundTag md, long[] tile) {
         Integer y = ground(level, tile);
         if (y == null) return null;
         int lowest = Integer.MAX_VALUE;
         for (Direction dir : Direction.Plane.HORIZONTAL) {
-            long[] n = {tile[0] + dir.getStepX(), tile[1] + dir.getStepZ()};
+            long[] n = withShift(md, new long[]{tile[0] + dir.getStepX(), tile[1] + dir.getStepZ()});
             String key = key(n);
             if (!roads.contains(key) || roads.getInt(key) == SKIPPED) continue;
             Integer ny = ground(level, n);
@@ -372,8 +375,8 @@ public final class RoadPlanner {
 
     @Nullable
     private static Integer ground(ServerLevel level, long[] tile) {
-        int minX = (int) tile[0] * TILE;
-        int minZ = (int) tile[1] * TILE;
+        int minX = minX(tile);
+        int minZ = minZ(tile);
         List<Integer> heights = new ArrayList<>();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         SiteFinder.WaterBodies water = new SiteFinder.WaterBodies(level);
@@ -455,15 +458,28 @@ public final class RoadPlanner {
         String[] parts = arg.split(";");
         for (int i = 0; i < parts.length && i < MAX_DRAWN; i++) {
             long[] tile;
+            int shift;
             try {
-                tile = parse(parts[i]);
+                String[] values = parts[i].split(",");
+                tile = new long[]{Long.parseLong(values[0]), Long.parseLong(values[1])};
+                shift = values.length > 2 ? Integer.parseInt(values[2]) & 3 : 0;
             } catch (RuntimeException e) {
                 continue;
             }
             String key = key(tile);
+            // a tile that stands (or is being built) keeps its blocks; else the drawn road decides where they lie
+            boolean standing = roads.contains(key) && (roads.getInt(key) == BUILT || roads.getInt(key) == BUILDING);
+            if (!standing) tile = shift == 0 ? tile : new long[]{tile[0], tile[1], shift};
+            else tile = withShift(md, tile);
             if (!inClaim(inv, tile)) continue;
             if (!occupancy.network.contains(key) && tiles.height(tile[0], tile[1]) == VillageLayout.BLOCKED) continue;
             drawn.putInt(key, 1);
+            if (!standing) {
+                CompoundTag shifts = md.getCompound(SHIFTS);
+                if (shift == 0) shifts.remove(key);
+                else shifts.putInt(key, shift);
+                md.put(SHIFTS, shifts);
+            }
             // drawn again where the player had taken a way away: allowed again
             CompoundTag noRoad = md.getCompound("noRoad");
             if (noRoad.contains(key)) {
@@ -490,14 +506,14 @@ public final class RoadPlanner {
     static String orderRemoval(GovernorContext ctx, CompoundTag md, String key) {
         long[] tile;
         try {
-            tile = parse(key);
+            tile = withShift(md, parse(key));
         } catch (RuntimeException e) {
             return "invalid";
         }
         Integer y = surfaceY(ctx.getLevel(), tile);
         if (y == null) return "invalid";
-        int minX = (int) tile[0] * TILE;
-        int minZ = (int) tile[1] * TILE;
+        int minX = minX(tile);
+        int minZ = minZ(tile);
         String problem = GovernorDemolish.orderRoad(ctx, md, new int[]{minX, minZ, minX + TILE - 1, minZ + TILE - 1}, key(tile), y);
         if (problem == null) {
             // from now on no road of the Governor goes there, also not while it is being taken away
@@ -528,6 +544,9 @@ public final class RoadPlanner {
         CompoundTag drawn = md.getCompound("playerRoads");
         drawn.remove(key);
         md.put("playerRoads", drawn);
+        CompoundTag shifts = md.getCompound(SHIFTS);
+        shifts.remove(key);
+        md.put(SHIFTS, shifts);
         CompoundTag layout = md.getCompound("layout");
         CompoundTag net = layout.getCompound("net");
         net.remove(key);
@@ -549,6 +568,9 @@ public final class RoadPlanner {
         roads.remove(key);
         md.put("playerRoads", drawn);
         md.put("roads", roads);
+        CompoundTag shifts = md.getCompound(SHIFTS);
+        shifts.remove(key);
+        md.put(SHIFTS, shifts);
         md.putBoolean("replan", true);
         return true;
     }
@@ -585,6 +607,55 @@ public final class RoadPlanner {
         layout.put("plots", kept);
         md.put("layout", layout);
         md.putBoolean("replan", true);
+    }
+
+    // ------------------------------------------------------------------ shifted tiles
+
+    /**
+     * A drawn road can lie one block off the 2 block grid (the player places it to the block): bit 1 = one block
+     * east, bit 2 = one block south. Kept per tile in md "roadShift"; the tile key stays the grid key, so the
+     * network is the same, only the blocks of the tile move. Tiles of the Governor have no shift.
+     */
+    static final String SHIFTS = "roadShift";
+
+    /** The tile with its shift as a third value (none: the plain tile). */
+    static long[] withShift(CompoundTag md, long[] tile) {
+        return shiftedTile(md.getCompound(SHIFTS), tile);
+    }
+
+    /** Like {@link #withShift(CompoundTag, long[])}, with the shifts compound itself (md "roadShift"). */
+    static long[] shiftedTile(CompoundTag shifts, long[] tile) {
+        int s = shifts.getInt(key(tile));
+        return s == 0 ? new long[]{tile[0], tile[1]} : new long[]{tile[0], tile[1], s};
+    }
+
+    static int shift(long[] tile) {
+        return tile.length > 2 ? (int) tile[2] : 0;
+    }
+
+    /** West edge of the blocks of the tile. */
+    static int minX(long[] tile) {
+        return (int) tile[0] * TILE + (shift(tile) & 1);
+    }
+
+    /** North edge of the blocks of the tile. */
+    static int minZ(long[] tile) {
+        return (int) tile[1] * TILE + ((shift(tile) >> 1) & 1);
+    }
+
+    /** The blocks of the tile: minX, minZ, maxX, maxZ. */
+    static int[] box(long[] tile) {
+        int x = minX(tile);
+        int z = minZ(tile);
+        return new int[]{x, z, x + TILE - 1, z + TILE - 1};
+    }
+
+    /** The tile and shift whose blocks start at this block (its north west block). */
+    static long[] tileAt(int x, int z) {
+        int s = Math.floorMod(x, TILE) | (Math.floorMod(z, TILE) << 1);
+        long tx = Math.floorDiv(x, TILE);
+        long tz = Math.floorDiv(z, TILE);
+        return s == 0 ? new long[]{tx, tz} : new long[]{tx, tz, s};
     }
 
     static long[] tileOf(int x, int z) {

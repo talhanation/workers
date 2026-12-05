@@ -92,8 +92,11 @@ final class PlanGrid {
             }
         }
         for (int[] box : boxes) grid.take(box[0], box[1], box[2], box[3]);
-        for (int[] tile : roadTiles) grid.take(tile[0] * RoadPlanner.TILE, tile[1] * RoadPlanner.TILE,
-                tile[0] * RoadPlanner.TILE + RoadPlanner.TILE - 1, tile[1] * RoadPlanner.TILE + RoadPlanner.TILE - 1);
+        // tile x, tile z and its shift (a drawn road one block off the grid)
+        for (int[] tile : roadTiles) {
+            int[] b = RoadPlanner.box(tile.length > 2 && tile[2] != 0 ? new long[]{tile[0], tile[1], tile[2]} : new long[]{tile[0], tile[1]});
+            grid.take(b[0], b[1], b[2], b[3]);
+        }
         grid.sumBad();
         return grid;
     }

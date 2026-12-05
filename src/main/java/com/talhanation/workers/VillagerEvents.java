@@ -1,6 +1,7 @@
 package com.talhanation.workers;
 
 import com.talhanation.workers.entities.AbstractWorkerEntity;
+import com.talhanation.workers.entities.ai.KitchenFeedGoal;
 import com.talhanation.workers.entities.ai.RecruitStorageUpkeepGoal;
 import com.talhanation.workers.entities.ai.VillagerPickupFoodGoal;
 import com.talhanation.workers.entities.ai.VillagerRespondToInvitationGoal;
@@ -172,6 +173,9 @@ public class VillagerEvents {
         if (entity instanceof AbstractRecruitEntity recruit) {
             recruit.goalSelector.removeAllGoals(g -> g instanceof RecruitUpkeepEntityGoal);
             recruit.goalSelector.addGoal(6, new RecruitStorageUpkeepGoal(recruit));
+            // hungry without food: from a kitchen nearby that feeds recruits / workers (not the upkeep). Before the
+            // work and the holding of a position (it only runs when he is hungry and has no food), after fighting.
+            recruit.goalSelector.addGoal(3, new KitchenFeedGoal(recruit));
         }
 
         if (entity instanceof Chicken chicken) {

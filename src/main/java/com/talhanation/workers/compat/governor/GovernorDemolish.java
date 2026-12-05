@@ -93,8 +93,7 @@ final class GovernorDemolish {
         Entity entity = level.getEntity(uuid);
         int[] box = null;
         if (entity instanceof BuildArea area && ctx.getClaimId().equals(area.governorClaim)) {
-            AABB aabb = area.getArea();
-            box = new int[]{(int) Math.floor(aabb.minX), (int) Math.floor(aabb.minZ), (int) Math.ceil(aabb.maxX) - 1, (int) Math.ceil(aabb.maxZ) - 1};
+            box = area.getFootprint();
             area.setBeingWorkedOn(false);
             area.discard();
         }

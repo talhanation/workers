@@ -254,15 +254,18 @@ public final class VillageLayout {
         final List<int[]> refused = new ArrayList<>();
         /** Road tiles whose way the player had taken away: no road of the Governor goes there again. */
         final Set<String> noRoad = new HashSet<>();
+        /** Shifts of drawn road tiles ({@link RoadPlanner#SHIFTS}). */
+        CompoundTag shifts = new CompoundTag();
 
         Occupancy(CompoundTag md, ClaimInventory inv) {
+            shifts = md.getCompound(RoadPlanner.SHIFTS);
             boxes.addAll(ClaimScan.obstacles(md));
             ListTag refusedList = md.getCompound("layout").getList("refused", Tag.TAG_INT_ARRAY);
             for (int i = 0; i < refusedList.size(); i++) {
                 int[] box = refusedList.getIntArray(i);
                 if (box.length == 4) refused.add(box);
             }
-            for (AbstractWorkAreaEntity area : inv.areas) boxes.add(box(area.getArea()));
+            for (AbstractWorkAreaEntity area : inv.areas) boxes.add(area.getFootprint());
             ListTag plots = md.getCompound("layout").getList("plots", Tag.TAG_COMPOUND);
             for (int i = 0; i < plots.size(); i++) addPlot(plots.getCompound(i));
             CompoundTag roads = md.getCompound("roads");
@@ -297,12 +300,19 @@ public final class VillageLayout {
 
         /** True if a road tile lies in the rectangle (a plot must not cover a road). */
         boolean coversRoad(int minX, int minZ, int maxX, int maxZ) {
-            for (long tx = Math.floorDiv(minX, RoadPlanner.TILE); tx <= Math.floorDiv(maxX, RoadPlanner.TILE); tx++) {
-                for (long tz = Math.floorDiv(minZ, RoadPlanner.TILE); tz <= Math.floorDiv(maxZ, RoadPlanner.TILE); tz++) {
-                    if (network.contains(RoadPlanner.key(new long[]{tx, tz}))) return true;
+            // one tile more to the west and north: a shifted tile reaches one block into the next
+            for (long tx = Math.floorDiv(minX - 1, RoadPlanner.TILE); tx <= Math.floorDiv(maxX, RoadPlanner.TILE); tx++) {
+                for (long tz = Math.floorDiv(minZ - 1, RoadPlanner.TILE); tz <= Math.floorDiv(maxZ, RoadPlanner.TILE); tz++) {
+                    long[] tile = {tx, tz};
+                    if (!network.contains(RoadPlanner.key(tile))) continue;
+                    if (overlaps(RoadPlanner.box(RoadPlanner.shiftedTile(shifts, tile)), new int[]{minX, minZ, maxX, maxZ})) return true;
                 }
             }
             return false;
+        }
+
+        long[] tile(String key) {
+            return RoadPlanner.shiftedTile(shifts, RoadPlanner.parse(key));
         }
     }
 
@@ -438,8 +448,19 @@ public final class VillageLayout {
     static int[] rect(CompoundTag plot) {
         int[] box = plot.getIntArray("box");
         if (box.length == 4) return box;
-        return rect(RoadPlanner.parse(plot.getString("tile")), Direction.from2DDataValue(plot.getInt("facing")), plotWidth(plot), plotDepth(plot));
+        return rect(plotTile(plot), Direction.from2DDataValue(plot.getInt("facing")), plotWidth(plot), plotDepth(plot), RoadPlanner.TILE,
+                plot.getInt("shift"));
     }
+
+    /** The road tile of a plot, with the shift its road had when the plot was made ("ts"). */
+    static long[] plotTile(CompoundTag plot) {
+        long[] tile = RoadPlanner.parse(plot.getString("tile"));
+        int s = plot.getInt("ts");
+        return s == 0 ? tile : new long[]{tile[0], tile[1], s};
+    }
+
+    /** Blocks a building may be moved along its road from the middle of the tile (the player places to the block). */
+    static final int MAX_SHIFT = 1;
 
     /** Width of a plot along its road (the width of its template); an older plot is a square of "size". */
     static int plotWidth(CompoundTag plot) {
@@ -476,8 +497,15 @@ public final class VillageLayout {
      * road, centered on the tile, {@code depth} blocks into the plot.
      */
     static int[] rect(long[] tile, Direction facing, int width, int depth, int tileSize) {
+        return rect(tile, facing, width, depth, tileSize, 0);
+    }
+
+    /** @param shift blocks the building is moved along the road (to the right of the facing), see {@link #MAX_SHIFT} */
+    static int[] rect(long[] tile, Direction facing, int width, int depth, int tileSize, int shift) {
         Direction right = facing.getClockWise();
         int[] front = front(tile, facing, tileSize);
+        front[0] += right.getStepX() * shift;
+        front[1] += right.getStepZ() * shift;
         int toRight = (width - 1) / 2;
         int toLeft = width - 1 - toRight;
         int ax = front[0] + right.getStepX() * toRight;
@@ -492,7 +520,10 @@ public final class VillageLayout {
      * across it the middle of the tile.
      */
     private static int[] front(long[] tile, Direction facing, int tileSize) {
-        return new int[]{frontAxis(tile[0], facing.getStepX(), tileSize), frontAxis(tile[1], facing.getStepZ(), tileSize)};
+        // a drawn road one block off the grid: the plot moves with it
+        int sx = tileSize == RoadPlanner.TILE ? RoadPlanner.shift(tile) & 1 : 0;
+        int sz = tileSize == RoadPlanner.TILE ? (RoadPlanner.shift(tile) >> 1) & 1 : 0;
+        return new int[]{frontAxis(tile[0], facing.getStepX(), tileSize) + sx, frontAxis(tile[1], facing.getStepZ(), tileSize) + sz};
     }
 
     private static int frontAxis(long tile, int step, int tileSize) {
@@ -510,8 +541,14 @@ public final class VillageLayout {
      * the building goes along {@link #buildingFacing} away from the road.
      */
     static BlockPos buildingOrigin(long[] tile, Direction facing, int width, int depth, int groundY) {
+        return buildingOrigin(tile, facing, width, depth, groundY, 0);
+    }
+
+    static BlockPos buildingOrigin(long[] tile, Direction facing, int width, int depth, int groundY, int shift) {
         Direction right = facing.getClockWise();
         int[] front = front(tile, facing, RoadPlanner.TILE);
+        front[0] += right.getStepX() * shift;
+        front[1] += right.getStepZ() * shift;
         // the build area grows to its right, which is the left of the plot facing: start half a width to the right
         int x = front[0] + right.getStepX() * ((width - 1) / 2);
         int z = front[1] + right.getStepZ() * ((width - 1) / 2);
@@ -535,7 +572,7 @@ public final class VillageLayout {
                                         int width, int depth) {
         Zone zone = zoneOf(stepKey);
         List<long[]> tiles = new ArrayList<>();
-        for (String key : occupancy.network) tiles.add(RoadPlanner.parse(key));
+        for (String key : occupancy.network) tiles.add(occupancy.tile(key));
         // near the inner edge of the zone first, so the village grows from the middle
         tiles.sort(Comparator.comparingDouble(t -> {
             double d = Math.hypot(RoadPlanner.middle(t[0]) - center.getX(), RoadPlanner.middle(t[1]) - center.getZ());
@@ -558,6 +595,7 @@ public final class VillageLayout {
                 CompoundTag plot = new CompoundTag();
                 plot.putString("step", stepKey);
                 plot.putString("tile", RoadPlanner.key(tile));
+                if (RoadPlanner.shift(tile) != 0) plot.putInt("ts", RoadPlanner.shift(tile));
                 plot.putInt("facing", facing.get2DDataValue());
                 setDims(plot, width, depth);
                 plot.putInt("state", RESERVED);
@@ -670,6 +708,14 @@ public final class VillageLayout {
             }
         }
         boolean player = plot != null && plot.getBoolean("player");
+        // the fisher and the harbour always stand at the water: an older plot on the land is given up (the player's
+        // waits until he moves it to the water)
+        if (plot != null && isCoastal(stepKey) && !plot.contains("land") && plot.getInt("state") == RESERVED) {
+            if (player) return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_water", "");
+            remove(plots, plot.getInt("id"));
+            md.put("layout", layout);
+            plot = null;
+        }
         // the template changed and no longer fits: a new plot (the player's stays, he decides)
         if (plot != null && (plotWidth(plot) < width || plotDepth(plot) < depth) && plot.getInt("state") == RESERVED) {
             if (player) return Prepared.state(GovernorProduction.STATE_BLOCKED, "plot_small", "");
@@ -685,7 +731,15 @@ public final class VillageLayout {
 
         if (plot == null) {
             if (SiteFinder.isPaused(level, md, stepKey)) return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_site", "");
-            plot = findPlot(level, inv, occupancy, center, stepKey, width, depth);
+            if (isCoastal(stepKey)) {
+                // at the shore, half over the water: no road needed, so no new branch either
+                plot = findCoastPlot(level, inv, occupancy, center, stepKey, width, depth);
+                if (plot == null) {
+                    SiteFinder.searched(level, md, stepKey, false);
+                    return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_water", "");
+                }
+            }
+            else plot = findPlot(level, inv, occupancy, center, stepKey, width, depth);
             if (plot == null) {
                 // no place beside the roads: a new branch, the building waits for it
                 boolean extended = extend(inv, occupancy, layout, center, zoneOf(stepKey));
@@ -735,7 +789,7 @@ public final class VillageLayout {
         int[] g = plot.contains("land") ? plot.getIntArray("land") : r;
         // a building beside a road stands at the height of the road (its floor level with the road, no step up or
         // down to the door); not the fisher and the harbour at the coast, they stand at the water
-        Integer roadY = !free && !isCoastal(stepKey) ? RoadPlanner.surfaceY(level, RoadPlanner.parse(tile)) : null;
+        Integer roadY = !free && !isCoastal(stepKey) ? RoadPlanner.surfaceY(level, plotTile(plot)) : null;
         // a plot of the Governor keeps away from big water; the player decides that for his own plots
         Terraform.Ground ground = !player && !free ? Terraform.readAwayFromWater(level, g[0], g[1], g[2], g[3], roadY)
                 : roadY != null ? Terraform.readAt(level, g[0], g[1], g[2], g[3], roadY)
@@ -785,7 +839,7 @@ public final class VillageLayout {
 
         md.put("layout", layout);
         Direction facing = Direction.from2DDataValue(plot.getInt("facing"));
-        BlockPos origin = free ? freeOrigin(r, facing, ground.targetY()) : buildingOrigin(RoadPlanner.parse(tile), facing, width, depth, ground.targetY());
+        BlockPos origin = free ? freeOrigin(r, facing, ground.targetY()) : buildingOrigin(plotTile(plot), facing, width, depth, ground.targetY(), plot.getInt("shift"));
         return new Prepared(GovernorProduction.STATE_WAITING, "", "", new SiteFinder.Site(origin, buildingFacing(facing)), null, id);
     }
 
@@ -931,15 +985,19 @@ public final class VillageLayout {
         if (parts.length == 4 && parts[3].equals("free") && isCoastal(parts[0]) && plannable().contains(parts[0])) {
             return placeFreePlot(ctx, md, parts[0], parts[1], parts[2]);
         }
-        if (parts.length != 3 || !plannable().contains(parts[0]) || ctx.getOwner() == null) return "invalid";
+        if ((parts.length != 3 && parts.length != 4) || !plannable().contains(parts[0]) || ctx.getOwner() == null) return "invalid";
         String stepKey = parts[0];
         long[] tile;
         Direction facing;
+        int shift;
         try {
-            tile = RoadPlanner.parse(parts[1]);
+            tile = RoadPlanner.withShift(md, RoadPlanner.parse(parts[1]));
             int value = Integer.parseInt(parts[2]);
             if (value < 0 || value > 3) return "invalid";
             facing = Direction.from2DDataValue(value);
+            // moved along the road to the block
+            shift = parts.length == 4 ? Integer.parseInt(parts[3]) : 0;
+            if (Math.abs(shift) > MAX_SHIFT) return "invalid";
         } catch (RuntimeException e) {
             return "invalid";
         }
@@ -950,7 +1008,7 @@ public final class VillageLayout {
         ClaimInventory inv = ClaimInventory.collect(level, ctx.getClaim(), ctx.getOwner());
         Occupancy occupancy = new Occupancy(md, inv);
         if (!occupancy.network.contains(RoadPlanner.key(tile))) return "no_road";
-        int[] r = rect(tile, facing, dims[0], dims[1]);
+        int[] r = rect(tile, facing, dims[0], dims[1], RoadPlanner.TILE, shift);
         if (!insideClaim(inv, r[0] - BORDER, r[1] - BORDER, r[2] + BORDER, r[3] + BORDER)) return "outside";
 
         CompoundTag layout = md.getCompound("layout");
@@ -961,9 +1019,15 @@ public final class VillageLayout {
             if (!p.getBoolean("player") && p.getInt("state") == RESERVED) occupancy.boxes.removeIf(b -> java.util.Arrays.equals(b, grow(rect(p), PLOT_SPACING)));
         }
         if (occupancy.blocked(r[0], r[1], r[2], r[3]) || occupancy.coversRoad(r[0], r[1], r[2], r[3])) return "taken";
-        if (Terraform.read(level, r[0], r[1], r[2], r[3]) == null) return "steep";
-        // the fisher stands at the water
-        if (stepKey.equals(ProductionStep.FISHER.getKey()) && !SiteFinder.waterNear(level, r[0], r[1], r[2], r[3], FISHER_WATER_REACH)) return "no_water";
+        // the fisher and the harbour stand at the water: the half at the road on the land, the back half over the water
+        int[] coastLand = null;
+        if (isCoastal(stepKey)) {
+            int[][] halves = coastSplit(r, facing);
+            coastLand = halves[0];
+            String coast = coastProblem(level, r, halves);
+            if (coast != null) return coast;
+        }
+        else if (Terraform.read(level, r[0], r[1], r[2], r[3]) == null) return "steep";
 
         plots.removeIf(t -> t instanceof CompoundTag p && !p.getBoolean("player") && p.getInt("state") == RESERVED
                 && (p.getString("step").equals(stepKey) || overlaps(rect(p), r)));
@@ -977,10 +1041,13 @@ public final class VillageLayout {
         plot.putInt("id", id);
         plot.putString("step", stepKey);
         plot.putString("tile", RoadPlanner.key(tile));
+        if (RoadPlanner.shift(tile) != 0) plot.putInt("ts", RoadPlanner.shift(tile));
+        if (shift != 0) plot.putInt("shift", shift);
         plot.putInt("facing", facing.get2DDataValue());
         setDims(plot, dims[0], dims[1]);
         plot.putInt("state", RESERVED);
         plot.putBoolean("player", true);
+        if (coastLand != null) plot.putIntArray("land", coastLand);
         plots.add(plot);
         layout.put("plots", plots);
         md.put("layout", layout);
@@ -1022,6 +1089,96 @@ public final class VillageLayout {
             water[1] = land[3] + 1;
         }
         return new int[][]{land, water};
+    }
+
+    /** Water surface of the water half at most this far below the floor of the building (no hut on a cliff). */
+    static final int COAST_MAX_DROP = 3;
+    /** Places tested at most when the Governor looks for a coast plot. */
+    private static final int MAX_COAST_CHECKS = 3000;
+    private static final int COAST_GRID = 2;
+
+    /**
+     * Why a coast plot does not fit, null if it does: the land half buildable, the water half over big water (a
+     * river, a lake, the sea, not a puddle) and not far below the land, the building not mostly on the water.
+     */
+    @Nullable
+    static String coastProblem(ServerLevel level, int[] r, int[][] halves) {
+        int[] land = halves[0];
+        int[] water = halves[1];
+        if (waterShare(level, water) < COAST_WATER_SHARE) return "no_water";
+        if (waterShare(level, r) >= MAX_WATER_SHARE) return "too_much_water";
+        SiteFinder.WaterBodies bodies = new SiteFinder.WaterBodies(level);
+        boolean big = false;
+        int waterY = Integer.MIN_VALUE;
+        for (int x = water[0]; x <= water[2]; x++) {
+            for (int z = water[1]; z <= water[3]; z++) {
+                if (!bodies.isWater(x, z)) continue;
+                waterY = Math.max(waterY, bodies.surfaceY(x, z));
+                if (!big && bodies.isBig(x, z)) big = true;
+            }
+        }
+        if (!big) return "no_water";
+        Terraform.Ground ground = Terraform.read(level, land[0], land[1], land[2], land[3]);
+        if (ground == null) return "steep";
+        if (ground.targetY() - waterY > COAST_MAX_DROP || waterY > ground.targetY()) return "steep";
+        return null;
+    }
+
+    /**
+     * A free plot of the Governor at the shore for the fisher or the harbour: the door on the land, the back half
+     * over the water, the nearest to the center first. Null if the claim has no such shore.
+     */
+    @Nullable
+    private static CompoundTag findCoastPlot(ServerLevel level, ClaimInventory inv, Occupancy occupancy, BlockPos center, String stepKey,
+                                             int width, int depth) {
+        List<long[]> places = new ArrayList<>();
+        for (ChunkPos chunk : inv.claim.getClaimedChunks()) {
+            if (!level.hasChunk(chunk.x, chunk.z)) continue;
+            for (int dx = 0; dx < 16; dx += COAST_GRID) {
+                for (int dz = 0; dz < 16; dz += COAST_GRID) {
+                    int x = chunk.getMinBlockX() + dx;
+                    int z = chunk.getMinBlockZ() + dz;
+                    long dist = (long) (x - center.getX()) * (x - center.getX()) + (long) (z - center.getZ()) * (z - center.getZ());
+                    places.add(new long[]{dist, x, z});
+                }
+            }
+        }
+        places.sort(Comparator.comparingLong(p -> p[0]));
+        int checks = 0;
+        for (long[] place : places) {
+            for (Direction facing : Direction.Plane.HORIZONTAL) {
+                int[] r = freeRect((int) place[1], (int) place[2], facing, width, depth);
+                if (!insideClaim(inv, r[0] - BORDER, r[1] - BORDER, r[2] + BORDER, r[3] + BORDER)) continue;
+                if (occupancy.blocked(r[0] - PLOT_SPACING, r[1] - PLOT_SPACING, r[2] + PLOT_SPACING, r[3] + PLOT_SPACING)
+                        || occupancy.coversRoad(r[0], r[1], r[2], r[3]) || occupancy.refused(r)) continue;
+                if (++checks > MAX_COAST_CHECKS) return null;
+                int[][] halves = coastSplit(r, facing);
+                // cheap first: the back half must be water
+                if (waterShare(level, halves[1]) < COAST_WATER_SHARE) continue;
+                if (overlapsArea(inv, r)) continue;
+                if (coastProblem(level, r, halves) != null) continue;
+
+                CompoundTag plot = new CompoundTag();
+                plot.putString("step", stepKey);
+                plot.putIntArray("box", r);
+                plot.putInt("facing", facing.get2DDataValue());
+                setDims(plot, width, depth);
+                plot.putInt("state", RESERVED);
+                plot.putBoolean("free", true);
+                plot.putIntArray("land", halves[0]);
+                return plot;
+            }
+        }
+        return null;
+    }
+
+    /** A work area of the claim (a field, a building) lies on the box. */
+    private static boolean overlapsArea(ClaimInventory inv, int[] r) {
+        AABB box = new AABB(r[0], -64, r[1], r[2] + 1, 400, r[3] + 1);
+        for (AbstractWorkAreaEntity area : inv.areas) {
+            if (area.getBlockBox().intersects(box)) return true;
+        }
+        return false;
     }
 
     /** Share of the columns of the box with water at the surface. */
@@ -1082,10 +1239,8 @@ public final class VillageLayout {
         // half on the land (shaped like a plot), half over the water (the template stands on piles there)
         int[][] halves = coastSplit(r, facing);
         int[] land = halves[0];
-        if (Terraform.read(level, land[0], land[1], land[2], land[3]) == null) return "steep";
-        if (waterShare(level, halves[1]) < COAST_WATER_SHARE) return "no_water";
-        // but most of it stands on the land: not out on the water
-        if (waterShare(level, r) >= MAX_WATER_SHARE) return "too_much_water";
+        String coast = coastProblem(level, r, halves);
+        if (coast != null) return coast;
 
         plots.removeIf(t -> t instanceof CompoundTag p && !p.getBoolean("player") && p.getInt("state") == RESERVED
                 && (p.getString("step").equals(stepKey) || overlaps(rect(p), r)));

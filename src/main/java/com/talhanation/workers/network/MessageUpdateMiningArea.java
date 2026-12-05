@@ -22,9 +22,11 @@ public class MessageUpdateMiningArea implements Message<MessageUpdateMiningArea>
     public net.minecraft.world.item.ItemStack fillItem = net.minecraft.world.item.ItemStack.EMPTY;
     public int mode;
     public boolean keepOn;
+    /** Levels mode: how many levels. */
+    public int levelCount = 4;
     public MessageUpdateMiningArea() {}
 
-    public MessageUpdateMiningArea(UUID uuid, int xSize, int ySize, int zSize, int yOffset, boolean closeFloor, boolean closeFluids, boolean mineWallOres, net.minecraft.world.item.ItemStack fillItem, int mode, boolean keepOn) {
+    public MessageUpdateMiningArea(UUID uuid, int xSize, int ySize, int zSize, int yOffset, boolean closeFloor, boolean closeFluids, boolean mineWallOres, net.minecraft.world.item.ItemStack fillItem, int mode, boolean keepOn, int levelCount) {
         this.uuid = uuid;
         this.xSize = xSize;
         this.ySize = ySize;
@@ -36,6 +38,7 @@ public class MessageUpdateMiningArea implements Message<MessageUpdateMiningArea>
         this.fillItem = fillItem;
         this.mode = mode;
         this.keepOn = keepOn;
+        this.levelCount = levelCount;
     }
 
     @Override
@@ -67,6 +70,7 @@ public class MessageUpdateMiningArea implements Message<MessageUpdateMiningArea>
         miningArea.setFillItem(this.fillItem);
         miningArea.setMode(this.mode);
         miningArea.setKeepOn(this.keepOn);
+        miningArea.setLevelCount(this.levelCount);
         miningArea.resetWork();
     }
 
@@ -82,6 +86,7 @@ public class MessageUpdateMiningArea implements Message<MessageUpdateMiningArea>
         this.fillItem = buf.readItem();
         this.mode = buf.readInt();
         this.keepOn = buf.readBoolean();
+        this.levelCount = buf.readInt();
         return this;
     }
 
@@ -97,5 +102,6 @@ public class MessageUpdateMiningArea implements Message<MessageUpdateMiningArea>
         buf.writeItem(fillItem);
         buf.writeInt(mode);
         buf.writeBoolean(keepOn);
+        buf.writeInt(levelCount);
     }
 }

@@ -713,37 +713,23 @@ public final class GovernorProduction {
 
             SiteFinder.Site site;
             int plotId = -1;
-            if (step == ProductionStep.FISHER && !VillageLayout.hasPlayerPlot(md, step.getKey())) {
-                // the fisher goes to the water, not to a plot of the village (unless the player planned where)
-                if (SiteFinder.isPaused(level, md, step.getKey())) {
-                    setState(status, STATE_BLOCKED, "no_site", "");
-                    continue;
-                }
-                site = SiteFinder.find(inv, anchorFor(step, ctx, md, inv), template.width(), template.depth(), template.height(),
-                        SiteFinder.Requirement.WATER_NEAR, SiteFinder.MAX_HEIGHT_DIFFERENCE, occupancy);
-                SiteFinder.searched(level, md, step.getKey(), site != null);
-                if (site == null) {
-                    setState(status, STATE_BLOCKED, "no_site", "");
-                    continue;
-                }
-            } else {
-                // a plot beside the road: the road first, then shaping the land if needed, then the building
-                Map<Item, Integer> shapeNeeds = new LinkedHashMap<>();
-                VillageLayout.Prepared prepared = VillageLayout.prepare(ctx, md, inv, occupancy, builds, center, step.getKey(),
-                        template.width(), template.depth(), shapeNeeds);
-                if (!shapeNeeds.isEmpty()) buildNeeds.putString(step.getKey(), encode(shapeNeeds));
-                if (prepared.shaping() != null) {
-                    freeBuilders--;
-                    setState(status, STATE_BUILDING, "shaping", "");
-                    continue;
-                }
-                if (prepared.site() == null) {
-                    setState(status, prepared.state(), prepared.reason(), prepared.arg());
-                    continue;
-                }
-                site = prepared.site();
-                plotId = prepared.plotId();
+            // every building through the layout, the fisher too: a coast plot half over the water, never on the land
+            // a plot beside the road: the road first, then shaping the land if needed, then the building
+            Map<Item, Integer> shapeNeeds = new LinkedHashMap<>();
+            VillageLayout.Prepared prepared = VillageLayout.prepare(ctx, md, inv, occupancy, builds, center, step.getKey(),
+                    template.width(), template.depth(), shapeNeeds);
+            if (!shapeNeeds.isEmpty()) buildNeeds.putString(step.getKey(), encode(shapeNeeds));
+            if (prepared.shaping() != null) {
+                freeBuilders--;
+                setState(status, STATE_BUILDING, "shaping", "");
+                continue;
             }
+            if (prepared.site() == null) {
+                setState(status, prepared.state(), prepared.reason(), prepared.arg());
+                continue;
+            }
+            site = prepared.site();
+            plotId = prepared.plotId();
             CompoundTag nbt = loadTemplate(template);
             if (nbt == null) {
                 setState(status, STATE_BLOCKED, "no_template", "");

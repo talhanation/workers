@@ -14,13 +14,17 @@ public class MessageUpdateKitchenArea implements Message<MessageUpdateKitchenAre
     public UUID uuid;
     public boolean sellToVillagers;
     public boolean useStorage;
+    public boolean feedRecruits;
+    public boolean feedWorkers;
 
     public MessageUpdateKitchenArea() {}
 
-    public MessageUpdateKitchenArea(UUID uuid, boolean sellToVillagers, boolean useStorage) {
+    public MessageUpdateKitchenArea(UUID uuid, boolean sellToVillagers, boolean useStorage, boolean feedRecruits, boolean feedWorkers) {
         this.uuid            = uuid;
         this.sellToVillagers = sellToVillagers;
         this.useStorage      = useStorage;
+        this.feedRecruits    = feedRecruits;
+        this.feedWorkers     = feedWorkers;
     }
 
     @Override
@@ -33,11 +37,13 @@ public class MessageUpdateKitchenArea implements Message<MessageUpdateKitchenAre
 
         player.getCommandSenderWorld()
                 .getEntitiesOfClass(KitchenArea.class, player.getBoundingBox().inflate(64),
-                        v -> v.getUUID().equals(this.uuid))
+                        v -> v.getUUID().equals(this.uuid) && v.canPlayerSee(player))
                 .stream().findAny()
                 .ifPresent(kitchen -> {
                     kitchen.setFeedVillagers(sellToVillagers);
                     kitchen.setUseStorage(useStorage);
+                    kitchen.setFeedRecruits(feedRecruits);
+                    kitchen.setFeedWorkers(feedWorkers);
                     kitchen.scanArea();
                 });
     }
@@ -47,6 +53,8 @@ public class MessageUpdateKitchenArea implements Message<MessageUpdateKitchenAre
         this.uuid            = buf.readUUID();
         this.sellToVillagers = buf.readBoolean();
         this.useStorage      = buf.readBoolean();
+        this.feedRecruits    = buf.readBoolean();
+        this.feedWorkers     = buf.readBoolean();
         return this;
     }
 
@@ -55,5 +63,7 @@ public class MessageUpdateKitchenArea implements Message<MessageUpdateKitchenAre
         buf.writeUUID(uuid);
         buf.writeBoolean(sellToVillagers);
         buf.writeBoolean(useStorage);
+        buf.writeBoolean(feedRecruits);
+        buf.writeBoolean(feedWorkers);
     }
 }

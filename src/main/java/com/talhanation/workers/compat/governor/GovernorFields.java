@@ -204,9 +204,9 @@ public final class GovernorFields {
     private static SiteFinder.Site besideField(ClaimInventory inv, BlockPos anchor, VillageLayout.Occupancy layout) {
         List<int[]> places = new ArrayList<>();
         for (CropArea crop : inv.areas(CropArea.class)) {
-            AABB box = crop.getArea();
-            int minX = (int) Math.floor(box.minX), minZ = (int) Math.floor(box.minZ);
-            int maxX = (int) Math.ceil(box.maxX) - 1, maxZ = (int) Math.ceil(box.maxZ) - 1;
+            int[] box = crop.getFootprint();
+            int minX = box[0], minZ = box[1];
+            int maxX = box[2], maxZ = box[3];
             places.add(new int[]{maxX + 1, minZ});
             places.add(new int[]{minX - FIELD_DEPTH, minZ});
             places.add(new int[]{minX, maxZ + 1});
@@ -360,7 +360,7 @@ public final class GovernorFields {
 
     private static boolean overlapsArea(ClaimInventory inv, AABB box) {
         for (AbstractWorkAreaEntity area : inv.areas) {
-            if (area.getArea().intersects(box)) return true;
+            if (area.getBlockBox().intersects(box)) return true;
         }
         return false;
     }

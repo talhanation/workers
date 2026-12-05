@@ -53,6 +53,8 @@ public class MiningAreaScreen extends WorkAreaScreen {
     private MiningMode mode;
     private RecruitsCheckBox keepOnCheckBox;
     private boolean keepOn;
+    /** Levels mode: how many levels, one below the other. */
+    private int levelCount;
     public MiningAreaScreen(MiningArea miningArea, Player player) {
         super(miningArea.getCustomName(), miningArea, player);
         this.miningArea = miningArea;
@@ -71,6 +73,7 @@ public class MiningAreaScreen extends WorkAreaScreen {
         this.fillItem = miningArea.getFillItem();
         this.mode = miningArea.getMode();
         this.keepOn = miningArea.getKeepOn();
+        this.levelCount = miningArea.getLevelCount();
 
         this.setButtons();
     }
@@ -91,7 +94,11 @@ public class MiningAreaScreen extends WorkAreaScreen {
         int sizeButtonX = 120;
         int sizeButtonY = 110;
         addRenderableWidget(new BlackShowingTextField(x - boxWidth/2, y - previewHeight / 2 + 110, boxWidth, boxHeight, Component.literal("x: " + areaXSize)));
-        addRenderableWidget(new BlackShowingTextField(x - boxWidth/2, y - previewHeight / 2 + 110 + boxHeight, boxWidth, boxHeight, Component.literal( "y: " + areaYSize)));
+        // levels mode: y is the depth (levels of one row each)
+        addRenderableWidget(new BlackShowingTextField(x - boxWidth/2, y - previewHeight / 2 + 110 + boxHeight, boxWidth, boxHeight,
+                mode == MiningMode.LEVELS_DOWN
+                        ? Component.translatableWithFallback("gui.workers.mining.levelHeight", "Depth: %s", areaYSize)
+                        : Component.literal( "y: " + areaYSize)));
         addRenderableWidget(new BlackShowingTextField(x - boxWidth/2, y - previewHeight / 2 + 110 + boxHeight*2, boxWidth, boxHeight, Component.literal( "z: " + areaZSize)));
 
 
@@ -136,7 +143,7 @@ public class MiningAreaScreen extends WorkAreaScreen {
                 btn -> {
                     if(hasShiftDown()) areaYSize += 5;
                     else areaYSize++;
-                    areaYSize = Mth.clamp(areaYSize, 2, 8);
+                    areaYSize = mode == MiningMode.LEVELS_DOWN ? Mth.clamp(areaYSize, 1, MiningArea.MAX_LEVEL_HEIGHT) : Mth.clamp(areaYSize, 2, 8);
 
                     this.miningArea.setHeightSize(areaYSize);
                     this.sendMessage();
@@ -148,7 +155,7 @@ public class MiningAreaScreen extends WorkAreaScreen {
                 btn -> {
                     if(hasShiftDown()) areaYSize -= 5;
                     else areaYSize--;
-                    areaYSize = Mth.clamp(areaYSize, 2, 8);
+                    areaYSize = mode == MiningMode.LEVELS_DOWN ? Mth.clamp(areaYSize, 1, MiningArea.MAX_LEVEL_HEIGHT) : Mth.clamp(areaYSize, 2, 8);
 
                     this.miningArea.setHeightSize(areaYSize);
                     this.sendMessage();
@@ -247,6 +254,12 @@ public class MiningAreaScreen extends WorkAreaScreen {
                         this.closeFluids = true;
                         this.mineWallOres = false;
                     }
+                    if(m == MiningMode.LEVELS_DOWN){
+                        // the floor is the next level; the ladder needs the fill block for open walls
+                        areaYSize = Mth.clamp(areaYSize, 1, MiningArea.MAX_LEVEL_HEIGHT);
+                        this.closeFloor = false;
+                        this.closeFluids = true;
+                    }
 
                     this.sendMessage();
                     this.setButtons();
@@ -275,7 +288,7 @@ public class MiningAreaScreen extends WorkAreaScreen {
         if(miningArea == null) return;
 
         this.miningArea.setWidthSize(areaXSize);
-        WorkersMain.SIMPLE_CHANNEL.sendToServer(new MessageUpdateMiningArea(this.miningArea.getUUID(), areaXSize, areaYSize, areaZSize, areaYOffset, closeFloor, closeFluids, mineWallOres, fillItem, mode.getIndex(), keepOn));
+        WorkersMain.SIMPLE_CHANNEL.sendToServer(new MessageUpdateMiningArea(this.miningArea.getUUID(), areaXSize, areaYSize, areaZSize, areaYOffset, closeFloor, closeFluids, mineWallOres, fillItem, mode.getIndex(), keepOn, levelCount));
     }
     @Override
     public void mouseMoved(double x, double y) {

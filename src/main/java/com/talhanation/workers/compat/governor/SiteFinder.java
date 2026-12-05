@@ -178,9 +178,11 @@ public final class SiteFinder {
 
         BlockPos origin = new BlockPos(x, baseY, z);
         BlockPos far = origin.relative(facing, depth - 1).relative(right, width - 1).above(height);
-        AABB box = new AABB(origin, far).inflate(SPACING);
+        // whole blocks, from the origin corner to the far corner
+        AABB box = new AABB(Math.min(origin.getX(), far.getX()), origin.getY(), Math.min(origin.getZ(), far.getZ()),
+                Math.max(origin.getX(), far.getX()) + 1, far.getY() + 1, Math.max(origin.getZ(), far.getZ()) + 1).inflate(SPACING);
         for (AbstractWorkAreaEntity area : inv.areas) {
-            if (area.getArea().intersects(box)) return null;
+            if (area.getBlockBox().intersects(box)) return null;
         }
         if (layout != null) {
             int minX = (int) Math.floor(box.minX), minZ = (int) Math.floor(box.minZ);
