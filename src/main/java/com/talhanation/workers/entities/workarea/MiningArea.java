@@ -462,6 +462,49 @@ public class MiningArea extends AbstractWorkAreaEntity {
         });
     }
 
+    /**
+     * Levels mode, before a level is dug. With "close floor" every hole around it is closed with the fill block, so
+     * no miner falls into a cave or walks off into one and he always gets back to the ladder: the ring of blocks
+     * beside the row of the level (also beside the ladder) unless it is open land under the sky, and the row below
+     * it under the whole footprint (the next level digs it away again). With "close fluids" the fluids there.
+     */
+    private void sealLevel(Level level) {
+        boolean holes = getCloseFloor();
+        boolean fluids = getCloseFluids();
+        if (!holes && !fluids) return;
+        AABB box = currentLevelBox();
+        int y = (int) Math.floor(box.minY);
+        int minX = (int) Math.floor(box.minX), maxX = (int) Math.floor(box.maxX);
+        int minZ = (int) Math.floor(box.minZ), maxZ = (int) Math.floor(box.maxZ);
+        for (int x = minX - 1; x <= maxX + 1; x++) {
+            for (int z = minZ - 1; z <= maxZ + 1; z++) {
+                boolean inside = x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+                if (inside) {
+                    // the floor: a cave under the level
+                    BlockPos floor = new BlockPos(x, y - 1, z);
+                    boolean wetFloor = !level.getFluidState(floor).isEmpty();
+                    if ((holes && isOpen(level, floor)) || (fluids && wetFloor)) stackToPlace.push(floor);
+                    // fluid sources in the level itself
+                    BlockPos cell = new BlockPos(x, y, z);
+                    if (fluids && level.getFluidState(cell).isSource()) stackToPlace.push(cell);
+                }
+                else {
+                    // the wall beside the level: a cave opening (open land at the surface stays)
+                    BlockPos wall = new BlockPos(x, y, z);
+                    if (holes && isOpen(level, wall) && !level.canSeeSky(wall)) stackToPlace.push(wall);
+                    else if (fluids && !level.getFluidState(wall).isEmpty()) stackToPlace.push(wall);
+                }
+            }
+        }
+    }
+
+    /** Nothing to stand on or to hold a ladder: air, a fluid, grass and the like (no ladder, no torch). */
+    private static boolean isOpen(Level level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        if (state.is(Blocks.LADDER) || state.is(Blocks.TORCH) || state.is(Blocks.WALL_TORCH)) return false;
+        return state.isAir() || !level.getFluidState(pos).isEmpty() || state.canBeReplaced();
+    }
+
     public void scanFloorArea() {
         // Always recompute: facing/size/mode/position can all change at runtime,
         // and a cached box would leave stairs (and custom) scanning the old shape.
@@ -489,6 +532,11 @@ public class MiningArea extends AbstractWorkAreaEntity {
                     stackToPlace.push(pos.immutable());
                 }
             });
+            return;
+        }
+
+        if (isLevels()) {
+            sealLevel(level);
             return;
         }
 

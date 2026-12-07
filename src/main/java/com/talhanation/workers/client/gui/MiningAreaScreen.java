@@ -255,9 +255,9 @@ public class MiningAreaScreen extends WorkAreaScreen {
                         this.mineWallOres = false;
                     }
                     if(m == MiningMode.LEVELS_DOWN){
-                        // the floor is the next level; the ladder needs the fill block for open walls
+                        // "close floor" closes the caves around each level (see MiningArea#sealLevel)
                         areaYSize = Mth.clamp(areaYSize, 1, MiningArea.MAX_LEVEL_HEIGHT);
-                        this.closeFloor = false;
+                        this.closeFloor = true;
                         this.closeFluids = true;
                     }
 

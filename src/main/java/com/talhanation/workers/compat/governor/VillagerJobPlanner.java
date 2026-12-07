@@ -197,7 +197,9 @@ final class VillagerJobPlanner {
             return;
         }
         // a plot the player planned for this profession, else a plot for any workplace
-        String plotKey = VillageLayout.hasPlayerPlot(md, TemplateSlot.of(BuildingType.VILLAGER_WORK, job)) ? TemplateSlot.of(BuildingType.VILLAGER_WORK, job) : TYPE;
+        String jobKey = TemplateSlot.of(BuildingType.VILLAGER_WORK, job);
+        // the fisherman's workplace (the harbour) always at the water, never on a plot of the village
+        String plotKey = VillageLayout.hasPlayerPlot(md, jobKey) || VillageLayout.isCoastal(jobKey) ? jobKey : TYPE;
         if (VillageLayout.isShaping(md, builds, plotKey)) {
             state(status, GovernorProduction.STATE_BUILDING, "shaping", "");
             return;
@@ -220,7 +222,13 @@ final class VillagerJobPlanner {
             return;
         }
         // a plot in the middle of the village: the road first, then shaping the land if needed
-        VillageLayout.Prepared prepared = VillageLayout.prepare(ctx, md, inv, occupancy, builds, center, plotKey, template.width(), template.depth(), needs);
+        // the workplace of the fisherman (the harbour): as deep into the water as its template was scanned
+        VillageLayout.CoastLevels coastLevels = null;
+        if (VillageLayout.isCoastal(plotKey)) {
+            CompoundTag coastNbt = GovernorProduction.loadTemplate(template);
+            if (coastNbt != null) coastLevels = VillageLayout.coastLevels(coastNbt);
+        }
+        VillageLayout.Prepared prepared = VillageLayout.prepare(ctx, md, inv, occupancy, builds, center, plotKey, template.width(), template.depth(), needs, coastLevels);
         if (prepared.shaping() != null) {
             status.putBoolean("started", true);
             state(status, GovernorProduction.STATE_BUILDING, "shaping", "");

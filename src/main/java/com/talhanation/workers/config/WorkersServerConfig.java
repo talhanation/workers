@@ -570,9 +570,9 @@ public class WorkersServerConfig {
 
         SimulationEfficiency = BUILDER.comment("""
 
-                        Share of what the workers would make in the same time, while nobody is near.
+                        Share of what the workers would make in the same time, while nobody is near (1.0 = everything).
                         \tdefault: 0.5""")
-                .defineInRange("SimulationEfficiency", 0.5D, 0.0D, 0.5D);
+                .defineInRange("SimulationEfficiency", 0.5D, 0.0D, 1.0D);
 
         SimulationMaxDays = BUILDER.comment("""
 

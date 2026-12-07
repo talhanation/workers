@@ -705,5 +705,9 @@
   "chat.workers.merchant_export.done": "%s Trades gespeichert in workers/scan/%s",
   "gui.workers.mining.mode.levels_down": "Ebenen runter",
   "gui.workers.mining.levelHeight": "Tiefe: %s",
-  "gui.workers.mining.levels": "Abschnitte: %s"
+  "gui.workers.mining.levels": "Abschnitte: %s",
+  "chat.workers.governor.deposit_mine": "Ein Vorkommen von %s bei %s, %s: eine Mine geht hinunter",
+  "chat.workers.governor.deposit_done": "Die Mine bei %s, %s ist bis ganz nach unten gegraben",
+  "chat.workers.governor.quarry": "Ein Steinbruch bei %s, %s geht hinunter",
+  "chat.workers.governor.mine_levels": "Die Mine bei %s, %s, %s geht Ebene für Ebene hinunter"
 }

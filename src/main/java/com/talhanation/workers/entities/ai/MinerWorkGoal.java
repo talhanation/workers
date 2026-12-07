@@ -619,6 +619,8 @@ public class MinerWorkGoal extends Goal {
             ItemStack fillBlockFromInv = minerEntity.getMatchingItem(itemStack -> itemStack.is(fill.getItem()));
             if(fillBlockFromInv == null){
                 minerEntity.addNeededItem(new NeededItem(itemStack -> itemStack.is(fill.getItem()), 16, true));
+                // levels mode: no level without its holes closed, he waits for the fill blocks
+                if (minerEntity.currentMiningArea.isLevels() && (blockPos != null || !positions.isEmpty())) return true;
                 this.blockPos = null;
                 return false;
             }

@@ -165,7 +165,7 @@ public class FarmerWorkGoal extends Goal {
 
                 boolean hasBoneMeal = farmer.getMainHandItem().getItem() instanceof BoneMealItem;
                 if(!hasBoneMeal){
-                    this.neededItems.add(new NeededItem(stack -> stack.getItem() instanceof BoneMealItem, stackToBoneMeal.size(), false, this.farmer.currentCropArea.getUUID()));
+                    this.neededItems.add(new NeededItem(stack -> stack.getItem() instanceof BoneMealItem, stackToBoneMeal.size(), false, this.farmer.currentCropArea.getUUID()).silent());
                     this.blockPos = null;
                     setState(State.PREPARE_PICK_BUSHES);
                     return;
@@ -785,4 +785,4 @@ public class FarmerWorkGoal extends Goal {
         ERROR
 
     }
-}
+}

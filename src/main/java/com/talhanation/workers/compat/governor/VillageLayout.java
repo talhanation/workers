@@ -22,8 +22,14 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 
@@ -690,7 +696,8 @@ public final class VillageLayout {
      * @param missing materials the shaping needs from the storage
      */
     static Prepared prepare(GovernorContext ctx, CompoundTag md, ClaimInventory inv, Occupancy occupancy, CompoundTag builds,
-                            BlockPos center, String stepKey, int width, int depth, Map<Item, Integer> missing) {
+                            BlockPos center, String stepKey, int width, int depth, Map<Item, Integer> missing,
+                            @Nullable CoastLevels coastLevels) {
         ServerLevel level = ctx.getLevel();
         CompoundTag layout = md.getCompound("layout");
         ListTag plots = layout.getList("plots", Tag.TAG_COMPOUND);
@@ -737,6 +744,14 @@ public final class VillageLayout {
                 if (plot == null) {
                     SiteFinder.searched(level, md, stepKey, false);
                     return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_water", "");
+                }
+            }
+            else if (stepKey.equals(ProductionStep.MINE.getKey())) {
+                // the mine over a deposit (or on free natural land): free, it needs no road and no plot of the village
+                plot = findMinePlot(level, md, inv, occupancy, center, stepKey, width, depth);
+                if (plot == null) {
+                    SiteFinder.searched(level, md, stepKey, false);
+                    return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_site", "");
                 }
             }
             else plot = findPlot(level, inv, occupancy, center, stepKey, width, depth);
@@ -790,8 +805,23 @@ public final class VillageLayout {
         // a building beside a road stands at the height of the road (its floor level with the road, no step up or
         // down to the door); not the fisher and the harbour at the coast, they stand at the water
         Integer roadY = !free && !isCoastal(stepKey) ? RoadPlanner.surfaceY(level, plotTile(plot)) : null;
+        // at the coast with a template scanned in the water: its water layer goes onto the real water surface, the
+        // land half is shaped to the height the template has there
+        Integer coastOriginY = null;
+        if (coastLevels != null && plot.contains("land") && isCoastal(stepKey)) {
+            int[] waterHalf = coastSplit(r, Direction.from2DDataValue(plot.getInt("facing")))[1];
+            int waterY = coastWaterY(level, waterHalf);
+            if (waterY == Integer.MIN_VALUE) {
+                if (player) return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_water", "");
+                remove(plots, id);
+                md.put("layout", layout);
+                return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_water", "");
+            }
+            coastOriginY = waterY - coastLevels.water();
+            roadY = coastOriginY + coastLevels.land();
+        }
         // a plot of the Governor keeps away from big water; the player decides that for his own plots
-        Terraform.Ground ground = !player && !free ? Terraform.readAwayFromWater(level, g[0], g[1], g[2], g[3], roadY)
+        Terraform.Ground ground = !player && !free && coastOriginY == null ? Terraform.readAwayFromWater(level, g[0], g[1], g[2], g[3], roadY)
                 : roadY != null ? Terraform.readAt(level, g[0], g[1], g[2], g[3], roadY)
                 : Terraform.read(level, g[0], g[1], g[2], g[3]);
         if (ground == null) {
@@ -839,7 +869,8 @@ public final class VillageLayout {
 
         md.put("layout", layout);
         Direction facing = Direction.from2DDataValue(plot.getInt("facing"));
-        BlockPos origin = free ? freeOrigin(r, facing, ground.targetY()) : buildingOrigin(plotTile(plot), facing, width, depth, ground.targetY(), plot.getInt("shift"));
+        int originY = coastOriginY != null ? coastOriginY : ground.targetY();
+        BlockPos origin = free ? freeOrigin(r, facing, originY) : buildingOrigin(plotTile(plot), facing, width, depth, originY, plot.getInt("shift"));
         return new Prepared(GovernorProduction.STATE_WAITING, "", "", new SiteFinder.Site(origin, buildingFacing(facing)), null, id);
     }
 
@@ -1172,6 +1203,88 @@ public final class VillageLayout {
         return null;
     }
 
+    /** Mine plots tested at most per search. */
+    private static final int MAX_MINE_CHECKS = 600;
+
+    /**
+     * A free plot for the mine building: over a deposit of {@link GovernorDeposits} (the biggest first, the plot
+     * around its middle), else on natural land of the claim far from the middle of the village (a quarry). Never on
+     * or right beside water, not on plots, roads or work areas; the door faces the village.
+     */
+    @Nullable
+    private static CompoundTag findMinePlot(ServerLevel level, CompoundTag md, ClaimInventory inv, Occupancy occupancy, BlockPos center,
+                                            String stepKey, int width, int depth) {
+        int[] checks = {0};
+        for (int[] deposit : GovernorDeposits.openDeposits(md)) {
+            CompoundTag plot = minePlotAround(level, inv, occupancy, center, stepKey, width, depth, deposit[0], deposit[1], 3, false, checks);
+            if (plot != null) {
+                GovernorDeposits.setDepositState(md, deposit[2], GovernorDeposits.STATE_TAKEN);
+                plot.putInt("deposit", deposit[2]);
+                GovernorProduction.addEvent(md, Component.translatableWithFallback("chat.workers.governor.deposit_mine",
+                        "A deposit of %s at %s, %s: a mine goes down", GovernorDeposits.depositName(md, deposit[2]), deposit[0], deposit[1]));
+                return plot;
+            }
+            GovernorDeposits.setDepositState(md, deposit[2], GovernorDeposits.STATE_SKIPPED);
+        }
+        // no deposit: a quarry, far from the village first
+        List<ChunkPos> chunks = new ArrayList<>(inv.claim.getClaimedChunks());
+        chunks.sort(Comparator.comparingDouble((ChunkPos c) -> -(Math.pow(c.getMiddleBlockX() - center.getX(), 2)
+                + Math.pow(c.getMiddleBlockZ() - center.getZ(), 2))));
+        for (ChunkPos chunk : chunks) {
+            if (!level.hasChunk(chunk.x, chunk.z)) continue;
+            CompoundTag plot = minePlotAround(level, inv, occupancy, center, stepKey, width, depth, chunk.getMiddleBlockX(), chunk.getMiddleBlockZ(),
+                    0, true, checks);
+            if (plot != null) return plot;
+            if (checks[0] > MAX_MINE_CHECKS) return null;
+        }
+        return null;
+    }
+
+    /** A free mine plot with its middle near (x, z) (up to {@code reach} blocks off), or null. */
+    @Nullable
+    private static CompoundTag minePlotAround(ServerLevel level, ClaimInventory inv, Occupancy occupancy, BlockPos center, String stepKey,
+                                              int width, int depth, int x, int z, int reach, boolean natural, int[] checks) {
+        // the door towards the village first
+        int dx = center.getX() - x, dz = center.getZ() - z;
+        Direction towards = Math.abs(dx) >= Math.abs(dz) ? (dx >= 0 ? Direction.EAST : Direction.WEST) : (dz >= 0 ? Direction.SOUTH : Direction.NORTH);
+        List<Direction> facings = new ArrayList<>(List.of(towards, towards.getClockWise(), towards.getCounterClockWise(), towards.getOpposite()));
+        SiteFinder.WaterBodies water = new SiteFinder.WaterBodies(level);
+        for (Direction facing : facings) {
+            boolean alongX = facing.getAxis() == Direction.Axis.X;
+            int sx = alongX ? depth : width;
+            int sz = alongX ? width : depth;
+            for (int ox = -reach; ox <= reach; ox++) {
+                for (int oz = -reach; oz <= reach; oz++) {
+                    int[] r = freeRect(x - sx / 2 + ox, z - sz / 2 + oz, facing, width, depth);
+                    if (!insideClaim(inv, r[0] - BORDER, r[1] - BORDER, r[2] + BORDER, r[3] + BORDER)) continue;
+                    if (occupancy.blocked(r[0] - PLOT_SPACING, r[1] - PLOT_SPACING, r[2] + PLOT_SPACING, r[3] + PLOT_SPACING)
+                            || occupancy.coversRoad(r[0], r[1], r[2], r[3]) || occupancy.refused(r)) continue;
+                    if (++checks[0] > MAX_MINE_CHECKS) return null;
+                    if (overlapsArea(inv, r)) continue;
+                    boolean wet = false;
+                    for (int wx = r[0] - 1; wx <= r[2] + 1 && !wet; wx++) {
+                        for (int wz = r[1] - 1; wz <= r[3] + 1 && !wet; wz++) {
+                            if (water.isWater(wx, wz)) wet = true;
+                        }
+                    }
+                    if (wet) continue;
+                    if (natural && !GovernorDeposits.naturalGround(level, r)) continue;
+                    if (Terraform.read(level, r[0], r[1], r[2], r[3]) == null) continue;
+
+                    CompoundTag plot = new CompoundTag();
+                    plot.putString("step", stepKey);
+                    plot.putIntArray("box", r);
+                    plot.putInt("facing", facing.get2DDataValue());
+                    setDims(plot, width, depth);
+                    plot.putInt("state", RESERVED);
+                    plot.putBoolean("free", true);
+                    return plot;
+                }
+            }
+        }
+        return null;
+    }
+
     /** A work area of the claim (a field, a building) lies on the box. */
     private static boolean overlapsArea(ClaimInventory inv, int[] r) {
         AABB box = new AABB(r[0], -64, r[1], r[2] + 1, 400, r[3] + 1);
@@ -1179,6 +1292,67 @@ public final class VillageLayout {
             if (area.getBlockBox().intersects(box)) return true;
         }
         return false;
+    }
+
+    /**
+     * Heights in a template of the fisher or the harbour, scanned standing in the water.
+     * @param water layer of the template with the topmost water (its water surface)
+     * @param land  layer of the top of the ground on the land side of the template
+     */
+    public record CoastLevels(int water, int land) {
+    }
+
+    /**
+     * Where the water and the land are in a template: null if it has no water (then it is placed like a building
+     * on the land). The land is the top of the natural ground on the columns without water (rising from the lowest
+     * layer); a template without such columns counts as a shore one block above the water.
+     */
+    @Nullable
+    static CoastLevels coastLevels(CompoundTag nbt) {
+        ListTag blocks = nbt.getList("blocks", Tag.TAG_COMPOUND);
+        int water = -1;
+        Map<Long, Map<Integer, BlockState>> columns = new HashMap<>();
+        Set<Long> wet = new HashSet<>();
+        for (int i = 0; i < blocks.size(); i++) {
+            CompoundTag b = blocks.getCompound(i);
+            BlockState state = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), b.getCompound("state"));
+            int x = b.getInt("x");
+            int y = b.getInt("y");
+            int z = b.getInt("z");
+            long column = ((long) x << 32) | (z & 0xffffffffL);
+            columns.computeIfAbsent(column, k -> new HashMap<>()).put(y, state);
+            // the water itself and what grows in it (seagrass, kelp), not a waterlogged part of the building
+            boolean isWater = state.getFluidState().is(FluidTags.WATER)
+                    && (state.getBlock() instanceof LiquidBlock || !state.hasProperty(BlockStateProperties.WATERLOGGED));
+            if (isWater) {
+                water = Math.max(water, y);
+                wet.add(column);
+            }
+        }
+        if (water < 0) return null;
+        List<Integer> tops = new ArrayList<>();
+        for (Map.Entry<Long, Map<Integer, BlockState>> column : columns.entrySet()) {
+            if (wet.contains(column.getKey())) continue;
+            Map<Integer, BlockState> layers = column.getValue();
+            int y = 0;
+            while (layers.containsKey(y) && SiteFinder.isNaturalGround(layers.get(y))) y++;
+            if (y > 0) tops.add(y - 1);
+        }
+        if (tops.isEmpty()) return new CoastLevels(water, water + 1);
+        Collections.sort(tops);
+        return new CoastLevels(water, tops.get(tops.size() / 2));
+    }
+
+    /** Height of the water surface over the water half of a coast plot, MIN_VALUE if there is no water. */
+    static int coastWaterY(ServerLevel level, int[] waterHalf) {
+        SiteFinder.WaterBodies bodies = new SiteFinder.WaterBodies(level);
+        int waterY = Integer.MIN_VALUE;
+        for (int x = waterHalf[0]; x <= waterHalf[2]; x++) {
+            for (int z = waterHalf[1]; z <= waterHalf[3]; z++) {
+                if (bodies.isWater(x, z)) waterY = Math.max(waterY, bodies.surfaceY(x, z));
+            }
+        }
+        return waterY;
     }
 
     /** Share of the columns of the box with water at the surface. */

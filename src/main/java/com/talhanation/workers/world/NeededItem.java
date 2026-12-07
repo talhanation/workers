@@ -32,6 +32,8 @@ public class NeededItem {
     @Nullable private Object cachedMatchKey;
     /** Name in messages when the matcher takes many items (e.g. "Food"), else the first item it takes. */
     @Nullable public String label;
+    /** Fetched from a storage when one has it, but never reported to the player (e.g. the farmer's bone meal). */
+    public boolean silent;
     private boolean matchKeyResolved;
 
     public NeededItem(Predicate<ItemStack> matcher, int count, boolean required) {
@@ -83,6 +85,11 @@ public class NeededItem {
 
     public NeededItem withLabel(String label) {
         this.label = label;
+        return this;
+    }
+
+    public NeededItem silent() {
+        this.silent = true;
         return this;
     }
 

@@ -209,8 +209,9 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
             case ERROR_NO_STORAGE_FOUND -> {
                 // there is no storage in range at all (not: the storages do not have it)
                 if(!errorMessageDone) {
-                    worker.notifyOwner(Component.translatableWithFallback("chat.workers.text.noStorageForItems",
+                    if(hasReportedNeeds()) worker.notifyOwner(Component.translatableWithFallback("chat.workers.text.noStorageForItems",
                             "%s: There is no storage nearby, I need: %s", worker.getName().getString(), itemNames()));
+                    worker.neededItems.removeIf(neededItem -> neededItem.silent);
 
                     worker.neededItems.removeIf(neededItem -> neededItem.required);
                     errorMessageDone = true;
@@ -231,7 +232,7 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
             case ERROR_NOT_IN_ANY_STORAGE -> {
                 if(!errorMessageDone){
                     errorMessageDone = true;
-                    notifyMissing(Component.translatableWithFallback("chat.workers.text.itemsNotInStorage",
+                    if(hasReportedNeeds()) notifyMissing(Component.translatableWithFallback("chat.workers.text.itemsNotInStorage",
                             "%s: I looked in %s, none of them has: %s", worker.getName().getString(), String.join(", ", checked), itemNames()));
                 }
                 // the work goal asks again later, then the storages are looked through again
@@ -258,8 +259,18 @@ public class GetNeededItemsFromStorage extends AbstractChestGoal {
     /** The needed items as text: "1x Iron Pickaxe, 8x Bone Meal". */
     private String itemNames() {
         List<String> names = new ArrayList<>();
-        for (NeededItem needed : worker.neededItems) names.add(needed.toString());
+        for (NeededItem needed : worker.neededItems) {
+            if (!needed.silent) names.add(needed.toString());
+        }
         return String.join(", ", names);
+    }
+
+    /** Silent needs (bone meal) are only taken along when a storage has them, the player is not told. */
+    private boolean hasReportedNeeds() {
+        for (NeededItem needed : worker.neededItems) {
+            if (!needed.silent) return true;
+        }
+        return false;
     }
 
     /**

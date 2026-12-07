@@ -54,6 +54,8 @@ public final class GovernorMines {
     private static final int STAGE_STAIRS = 0;
     private static final int STAGE_TUNNELS = 1;
     private static final int STAGE_DONE = 2;
+    /** The entrance holds a mining area in levels: it goes straight down, see {@link GovernorDeposits}. */
+    private static final int STAGE_LEVELS = 3;
     /** Times an area that was given up without being dug (no pickaxe, no way) is made again before the mine goes on. */
     private static final int MAX_RETRIES = 3;
 
@@ -85,6 +87,16 @@ public final class GovernorMines {
             // the area of the entrance template becomes the stairs
             MiningArea entry = entryArea(inv, VillageLayout.rect(plot), mines);
             if (entry == null) return;
+            if (entry.isLevels()) {
+                // a mine in levels (over a deposit or a quarry): no stairs and tunnels, it goes down level by level
+                GovernorDeposits.adopt(md, entry);
+                mine.putInt("stage", STAGE_LEVELS);
+                mine.putUUID("area", entry.getUUID());
+                mine.putLong("pos", entry.getOnPos().asLong());
+                GovernorProduction.addEvent(md, Component.translatableWithFallback("chat.workers.governor.mine_levels",
+                        "The mine at %s, %s, %s goes down level by level", entry.getBlockX(), entry.getBlockY(), entry.getBlockZ()));
+                return;
+            }
             makeStairs(level, entry, stairsRoom(inv, entry.getOnPos(), entry.getFacing()));
             mine.putInt("version", PLAN_VERSION);
             mine.putInt("stage", STAGE_STAIRS);
@@ -98,6 +110,8 @@ public final class GovernorMines {
                     "The mine at %s, %s, %s goes down", entry.getBlockX(), entry.getBlockY(), entry.getBlockZ()));
             return;
         }
+        // levels: GovernorDeposits takes it down
+        if (mine.getInt("stage") == STAGE_LEVELS) return;
         BlockPos pos = BlockPos.of(mine.getLong("pos"));
         if (!level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return;
         if (mine.getInt("stage") == STAGE_DONE && mine.getInt("version") < PLAN_VERSION && stairsDug(level, mine)) {

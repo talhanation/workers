@@ -563,6 +563,8 @@ public final class GovernorProduction {
         CompoundTag builds = md.getCompound("builds");
         // mines whose entrance stands: stairs down, then tunnel after tunnel
         GovernorMines.update(ctx, md, inv);
+        // deposits of Large Ore Deposits in the claim: a mine in levels above them
+        GovernorDeposits.update(ctx, md, inv);
         // places for build areas: up to BUILDS_PER_BUILDER per builder
         int room = Math.max(0, builders * BUILDS_PER_BUILDER - running.size());
         // buildings one after another: one per builder, road segments and wall pieces do not count
@@ -716,8 +718,14 @@ public final class GovernorProduction {
             // every building through the layout, the fisher too: a coast plot half over the water, never on the land
             // a plot beside the road: the road first, then shaping the land if needed, then the building
             Map<Item, Integer> shapeNeeds = new LinkedHashMap<>();
+            // the fisher and the harbour: how deep the template was scanned in the water, it goes as deep into it
+            VillageLayout.CoastLevels coastLevels = null;
+            if (VillageLayout.isCoastal(step.getKey())) {
+                CompoundTag coastNbt = loadTemplate(template);
+                if (coastNbt != null) coastLevels = VillageLayout.coastLevels(coastNbt);
+            }
             VillageLayout.Prepared prepared = VillageLayout.prepare(ctx, md, inv, occupancy, builds, center, step.getKey(),
-                    template.width(), template.depth(), shapeNeeds);
+                    template.width(), template.depth(), shapeNeeds, coastLevels);
             if (!shapeNeeds.isEmpty()) buildNeeds.putString(step.getKey(), encode(shapeNeeds));
             if (prepared.shaping() != null) {
                 freeBuilders--;

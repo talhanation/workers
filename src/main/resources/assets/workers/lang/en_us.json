@@ -703,5 +703,9 @@
   "chat.workers.merchant_export.done": "%s trades saved to workers/scan/%s",
   "gui.workers.mining.mode.levels_down": "Levels Down",
   "gui.workers.mining.levelHeight": "Depth: %s",
-  "gui.workers.mining.levels": "Sections: %s"
+  "gui.workers.mining.levels": "Sections: %s",
+  "chat.workers.governor.deposit_mine": "A deposit of %s at %s, %s: a mine goes down",
+  "chat.workers.governor.deposit_done": "The mine at %s, %s is dug down to the bottom",
+  "chat.workers.governor.quarry": "A quarry at %s, %s goes down",
+  "chat.workers.governor.mine_levels": "The mine at %s, %s, %s goes down level by level"
 }
