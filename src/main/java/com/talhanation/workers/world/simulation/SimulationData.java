@@ -26,6 +26,11 @@ public class SimulationData extends SavedData {
     public final Map<UUID, AreaEntry> areas = new HashMap<>();
     public final Map<UUID, WorkerEntry> workers = new HashMap<>();
     public final Map<UUID, StockEntry> stocks = new HashMap<>();
+    /**
+     * Sum of the randomTickSpeed of every server tick. The difference between two times is how many random ticks
+     * (per 4096 blocks) happened in between, also when the gamerule was changed in the meantime.
+     */
+    public double randomTickClock;
 
     public static SimulationData get(MinecraftServer server) {
         return server.overworld().getDataStorage().computeIfAbsent(SimulationData::load, SimulationData::new, DATA_NAME);
@@ -83,10 +88,14 @@ public class SimulationData extends SavedData {
     public static class AreaEntry extends Entry {
         /** Game time (overworld) up to which the area is simulated. */
         public long lastStep;
+        /** {@link #randomTickClock} at {@link #lastStep}, -1 = not known (older save). */
+        public double lastStepClock = -1D;
         /** Written by the simulator from the ticking area. */
         public CompoundTag state = new CompoundTag();
         /** Done out of the world, put into the area when it ticks again. Empty = nothing to do. */
         public CompoundTag pending = new CompoundTag();
+        /** The area lets workers of its team (faction) work here, not only the owner's. */
+        public boolean teamAccess;
 
         public AreaEntry(UUID id) {
             super(id);
@@ -96,8 +105,10 @@ public class SimulationData extends SavedData {
             CompoundTag tag = new CompoundTag();
             saveBase(tag);
             tag.putLong("LastStep", lastStep);
+            tag.putDouble("LastStepClock", lastStepClock);
             tag.put("State", state);
             tag.put("Pending", pending);
+            tag.putBoolean("TeamAccess", teamAccess);
             return tag;
         }
 
@@ -105,8 +116,11 @@ public class SimulationData extends SavedData {
             AreaEntry entry = new AreaEntry(tag.getUUID("Id"));
             entry.loadBase(tag);
             entry.lastStep = tag.getLong("LastStep");
+            entry.lastStepClock = tag.contains("LastStepClock") ? tag.getDouble("LastStepClock") : -1D;
             entry.state = tag.getCompound("State");
             entry.pending = tag.getCompound("Pending");
+            // older save: not known until the area ticks again, the team may work there like before
+            entry.teamAccess = !tag.contains("TeamAccess") || tag.getBoolean("TeamAccess");
             return entry;
         }
     }
@@ -125,25 +139,32 @@ public class SimulationData extends SavedData {
         public float morale = 100F;
         /** Game time (overworld) when he started to tick again after he was away. */
         public long activeSince;
+        /** Ticks of work he had left over at one of his areas, his next area gets them (one step at most). */
+        public double spare;
+        /** Without an assignment: the areas he worked at lately -> game time of the last visit, the newest last. */
+        public final Map<UUID, Long> visited = new LinkedHashMap<>();
 
         // changes for the real worker
         /** Tool item -> damage on the first such tool he has. */
         public final Map<Item, Integer> damage = new HashMap<>();
         public final List<ItemStack> added = new ArrayList<>();
         public final Map<Item, Integer> removed = new HashMap<>();
+        /** A tool from the storage that went into his empty hand (no room in his inventory). */
+        public ItemStack handAdded = ItemStack.EMPTY;
 
         public WorkerEntry(UUID id) {
             super(id);
         }
 
         public boolean hasPending() {
-            return !damage.isEmpty() || !added.isEmpty() || !removed.isEmpty();
+            return !damage.isEmpty() || !added.isEmpty() || !removed.isEmpty() || !handAdded.isEmpty();
         }
 
         public void clearPending() {
             damage.clear();
             added.clear();
             removed.clear();
+            handAdded = ItemStack.EMPTY;
         }
 
         CompoundTag save() {
@@ -156,11 +177,23 @@ public class SimulationData extends SavedData {
             tag.put("Areas", list);
             tag.put("MainHand", mainHand.save(new CompoundTag()));
             tag.put("Inventory", saveStacks(inventory));
+            // the empty slots are not saved: their number, so there is room in them after a restart too
+            tag.putInt("InventorySize", inventory.size());
             tag.putFloat("Morale", morale);
             tag.putLong("ActiveSince", activeSince);
+            tag.putDouble("Spare", spare);
+            ListTag visitedList = new ListTag();
+            for (Map.Entry<UUID, Long> visit : visited.entrySet()) {
+                CompoundTag visitTag = new CompoundTag();
+                visitTag.putUUID("Id", visit.getKey());
+                visitTag.putLong("Time", visit.getValue());
+                visitedList.add(visitTag);
+            }
+            tag.put("Visited", visitedList);
             tag.put("Damage", saveCounts(damage));
             tag.put("Added", saveStacks(added));
             tag.put("Removed", saveCounts(removed));
+            if (!handAdded.isEmpty()) tag.put("HandAdded", handAdded.save(new CompoundTag()));
             return tag;
         }
 
@@ -172,11 +205,18 @@ public class SimulationData extends SavedData {
             for (Tag area : tag.getList("Areas", Tag.TAG_INT_ARRAY)) entry.areas.add(NbtUtils.loadUUID(area));
             entry.mainHand = ItemStack.of(tag.getCompound("MainHand"));
             entry.inventory.addAll(loadStacks(tag.getList("Inventory", Tag.TAG_COMPOUND)));
+            while (entry.inventory.size() < tag.getInt("InventorySize")) entry.inventory.add(ItemStack.EMPTY);
             entry.morale = tag.getFloat("Morale");
             entry.activeSince = tag.getLong("ActiveSince");
+            entry.spare = tag.getDouble("Spare");
+            for (Tag visit : tag.getList("Visited", Tag.TAG_COMPOUND)) {
+                CompoundTag visitTag = (CompoundTag) visit;
+                if (visitTag.hasUUID("Id")) entry.visited.put(visitTag.getUUID("Id"), visitTag.getLong("Time"));
+            }
             entry.damage.putAll(loadCounts(tag.getList("Damage", Tag.TAG_COMPOUND)));
             entry.added.addAll(loadStacks(tag.getList("Added", Tag.TAG_COMPOUND)));
             entry.removed.putAll(loadCounts(tag.getList("Removed", Tag.TAG_COMPOUND)));
+            entry.handAdded = ItemStack.of(tag.getCompound("HandAdded"));
             return entry;
         }
     }
@@ -402,11 +442,13 @@ public class SimulationData extends SavedData {
         ListTag stockList = new ListTag();
         for (StockEntry entry : stocks.values()) stockList.add(entry.save());
         tag.put("Stocks", stockList);
+        tag.putDouble("RandomTickClock", randomTickClock);
         return tag;
     }
 
     public static SimulationData load(CompoundTag tag) {
         SimulationData data = new SimulationData();
+        data.randomTickClock = tag.getDouble("RandomTickClock");
         for (Tag t : tag.getList("Areas", Tag.TAG_COMPOUND)) {
             AreaEntry entry = AreaEntry.load((CompoundTag) t);
             data.areas.put(entry.id, entry);

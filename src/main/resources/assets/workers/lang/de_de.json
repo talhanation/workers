@@ -412,6 +412,7 @@
   "gui.workers.template_guide.need.upgrade": "Wird über das Level davor gebaut, am selben Platz: dessen Blöcke behalten, nur ergänzen",
   "gui.workers.governor.step.road": "Straße (3x3)",
   "gui.workers.governor.reason.wall_off": "Keine Mauer",
+  "gui.workers.governor.reason.wall_retry": "Noch kein Platz für die nächsten Mauerteile, neuer Versuch in ein paar Tagen",
   "gui.workers.governor.reason.wall_building": "Im Bau: %s",
   "gui.workers.governor.reason.wall_later": "Nach den anderen Gebäuden: %s",
   "gui.workers.governor.wall_style": "Mauer:",

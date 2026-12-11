@@ -115,8 +115,26 @@ public abstract class AbstractWorkAreaEntity extends Entity {
     private long indexedChunk;
     private boolean indexed;
 
+    private boolean unattended;
+    /** Game time of the last check; not Long.MIN_VALUE: now - MIN_VALUE overflows and the check never ran. */
+    private long unattendedCheck = -1000L;
+
     @Override
     public void tick() {
+        // no player near: nothing grows here, the offline simulation works for the area as if it were unloaded
+        if(!this.level().isClientSide() && WorkersSimulation.isEnabled() && this.level() instanceof net.minecraft.server.level.ServerLevel level){
+            long now = level.getGameTime();
+            if (now - unattendedCheck >= 20L || now < unattendedCheck) {
+                unattendedCheck = now;
+                boolean was = unattended;
+                unattended = WorkersSimulation.isUnattended(level, this.getX(), this.getZ());
+                // the player just left: what is there now is what the simulation starts from
+                if (unattended && !was) WorkersSimulation.onAreaLeft(this);
+            }
+            // what the simulation changed and takes many ticks (Dynamic Trees): already while the player is on his way
+            WorkersSimulation.onAreaLoadedTick(this, !unattended);
+            if (unattended) return;
+        }
         super.tick();
         if(tickCount % 20 == 0) {
             time++;
@@ -177,6 +195,10 @@ public abstract class AbstractWorkAreaEntity extends Entity {
         // removed for good (not unloaded): no more simulation
         if(!this.level().isClientSide() && this.getRemovalReason() != null && this.getRemovalReason().shouldDestroy()){
             WorkersSimulation.forget(this);
+        }
+        // unloaded with its chunk: what is there now is what the simulation starts from (already read when it stopped)
+        else if(!this.level().isClientSide() && !unattended && (this.getRemovalReason() == RemovalReason.UNLOADED_TO_CHUNK || this.getRemovalReason() == RemovalReason.UNLOADED_WITH_PLAYER)){
+            WorkersSimulation.onAreaLeft(this);
         }
     }
     @Override

@@ -73,7 +73,11 @@ public final class Growth extends CropBlock {
      * {@link #MAX_CATCH_UP_TICKS}.
      */
     public static int randomTicks(ServerLevel level, long ticks, RandomSource random) {
-        double mean = ticks * randomTicksPerTick(level);
+        return randomTicks(ticks * randomTicksPerTick(level), random);
+    }
+
+    /** Random ticks one block got with the given mean: Poisson around it, at most {@link #MAX_CATCH_UP_TICKS}. */
+    public static int randomTicks(double mean, RandomSource random) {
         if (mean <= 0D) return 0;
         int n;
         if (mean < 30D) {
@@ -112,6 +116,24 @@ public final class Growth extends CropBlock {
         int max = 0;
         for (int value : age.getPossibleValues()) max = Math.max(max, value);
         return max;
+    }
+
+    /** The age of the plant, 0 without age. */
+    public static int age(BlockState state) {
+        IntegerProperty age = ageProperty(state);
+        return age == null ? 0 : state.getValue(age);
+    }
+
+    /** The plant at the given age (within its ages), the state itself without age. */
+    public static BlockState withAge(BlockState state, int value) {
+        IntegerProperty age = ageProperty(state);
+        if (age == null) return state;
+        int min = Integer.MAX_VALUE, max = 0;
+        for (int possible : age.getPossibleValues()) {
+            min = Math.min(min, possible);
+            max = Math.max(max, possible);
+        }
+        return state.setValue(age, Mth.clamp(value, min, max));
     }
 
     /** The state at its highest age, the state itself without age. */

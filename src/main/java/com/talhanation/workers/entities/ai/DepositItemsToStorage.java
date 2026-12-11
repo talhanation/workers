@@ -176,6 +176,9 @@ public class DepositItemsToStorage extends AbstractChestGoal {
                     worker.notifyOwner(Component.literal("No available Storage found nearby."));
                     errorMessageDone = true;
                 }
+                // a deposit he was only sent on (a finished build, a full bag) is given up without a storage: he
+                // must not stand here instead of working
+                worker.forcedDeposit = false;
 
                 if(++retryTime >= 20*60){
                     retryTime = 0;

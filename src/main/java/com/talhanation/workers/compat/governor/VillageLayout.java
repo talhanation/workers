@@ -70,7 +70,8 @@ public final class VillageLayout {
     /** Blocks a plot keeps from the claim border, for the wall. */
     static final int BORDER = 4;
     /** Blocks a road tile keeps from the claim border. */
-    private static final int ROAD_BORDER = 3;
+    /** Blocks between a road and the border: the wall pieces are 4 deep, a road never runs into them. */
+    private static final int ROAD_BORDER = 4;
     /** Height difference between two road tiles at most. */
     private static final int MAX_STEP = 2;
     /** Shapings of a plot before it is built as it is (or given up). */
@@ -375,6 +376,9 @@ public final class VillageLayout {
                 state = level.getBlockState(pos.set(x, y, z));
             }
             if (!road && !SiteFinder.isNaturalGround(state) && !ClaimScan.isRoadSurface(state)) return BLOCKED;
+            // a new way only where the road planner can build it (all four columns, not too steep, not on paving
+            // of a building): else it plans a way the builders leave a gap in
+            if (!road && RoadPlanner.ground(level, new long[]{tx, tz}, false) == null) return BLOCKED;
             return y;
         }
     }
@@ -763,8 +767,13 @@ public final class VillageLayout {
                     md.putBoolean("replan", true);
                     return Prepared.state(GovernorProduction.STATE_WAITING, "road_first", "");
                 }
-                SiteFinder.searched(level, md, stepKey, false);
-                return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_site", "");
+                // no plot beside a road and no new branch: any free flat place of the claim (like the player would
+                // place it), the road planner leads a way to it afterwards
+                plot = findFreePlot(level, inv, occupancy, center, stepKey, width, depth);
+                if (plot == null) {
+                    SiteFinder.searched(level, md, stepKey, false);
+                    return Prepared.state(GovernorProduction.STATE_BLOCKED, "no_site", "");
+                }
             }
             int id = layout.getInt("nextId") + 1;
             layout.putInt("nextId", id);
@@ -1198,6 +1207,59 @@ public final class VillageLayout {
                 plot.putBoolean("free", true);
                 plot.putIntArray("land", halves[0]);
                 return plot;
+            }
+        }
+        return null;
+    }
+
+    /** Free places tested at most per search ({@link #findFreePlot}). */
+    private static final int MAX_FREE_CHECKS = 500;
+
+    /**
+     * A free plot anywhere in the claim, when there is none beside the roads: on rings around the center (from the
+     * inner edge of the zone of the building outwards, the zone's outer edge does not count here), not on water,
+     * roads, plots, work areas or buildings, not too steep. The door faces the center.
+     */
+    @Nullable
+    private static CompoundTag findFreePlot(ServerLevel level, ClaimInventory inv, Occupancy occupancy, BlockPos center,
+                                            String stepKey, int width, int depth) {
+        Zone zone = zoneOf(stepKey);
+        int checks = 0;
+        int reach = 0;
+        for (ChunkPos chunk : inv.claim.getClaimedChunks()) {
+            reach = Math.max(reach, (int) Math.hypot(chunk.getMiddleBlockX() - center.getX(), chunk.getMiddleBlockZ() - center.getZ()) + 16);
+        }
+        for (int radius = Math.max(4, zone.min); radius <= reach; radius += 4) {
+            int steps = Math.max(8, (int) (2 * Math.PI * radius / 5));
+            for (int i = 0; i < steps; i++) {
+                double a = 2 * Math.PI * i / steps;
+                int x = center.getX() + (int) Math.round(radius * Math.cos(a));
+                int z = center.getZ() + (int) Math.round(radius * Math.sin(a));
+                if (!inv.containsChunk(x >> 4, z >> 4) || !level.hasChunk(x >> 4, z >> 4)) continue;
+                int dx = center.getX() - x, dz = center.getZ() - z;
+                Direction towards = Math.abs(dx) >= Math.abs(dz) ? (dx >= 0 ? Direction.EAST : Direction.WEST) : (dz >= 0 ? Direction.SOUTH : Direction.NORTH);
+                for (Direction facing : new Direction[]{towards, towards.getClockWise(), towards.getCounterClockWise()}) {
+                    boolean alongX = facing.getAxis() == Direction.Axis.X;
+                    int sx = alongX ? depth : width;
+                    int sz = alongX ? width : depth;
+                    int[] r = freeRect(x - sx / 2, z - sz / 2, facing, width, depth);
+                    if (!insideClaim(inv, r[0] - BORDER, r[1] - BORDER, r[2] + BORDER, r[3] + BORDER)) continue;
+                    if (occupancy.blocked(r[0] - PLOT_SPACING, r[1] - PLOT_SPACING, r[2] + PLOT_SPACING, r[3] + PLOT_SPACING)
+                            || occupancy.coversRoad(r[0], r[1], r[2], r[3]) || occupancy.refused(r)) continue;
+                    if (overlapsArea(inv, r)) continue;
+                    if (++checks > MAX_FREE_CHECKS) return null;
+                    Terraform.Ground ground = Terraform.readAwayFromWater(level, r[0], r[1], r[2], r[3], null);
+                    if (ground == null || ground.range() > Terraform.BUILDING_TOLERANCE + MAX_SHAPING) continue;
+
+                    CompoundTag plot = new CompoundTag();
+                    plot.putString("step", stepKey);
+                    plot.putIntArray("box", r);
+                    plot.putInt("facing", facing.get2DDataValue());
+                    setDims(plot, width, depth);
+                    plot.putInt("state", RESERVED);
+                    plot.putBoolean("free", true);
+                    return plot;
+                }
             }
         }
         return null;

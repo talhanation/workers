@@ -186,6 +186,11 @@ public class MiningArea extends AbstractWorkAreaEntity {
         return currentLevel;
     }
 
+    /** Levels mode: the level being dug now, set by the offline simulation (it read the next levels ahead). */
+    public void setCurrentLevel(int level) {
+        this.currentLevel = Math.max(0, Math.min(getTotalLevels() - 1, level));
+    }
+
     /**
      * The rows of a level: {top y, bottom y, Integer.MIN_VALUE (no ceiling)}. A level is one row; the top one is
      * the ground the area stands on, every next one the row below.
@@ -205,7 +210,7 @@ public class MiningArea extends AbstractWorkAreaEntity {
     }
 
     /** The current level is not too deep for the world (bedrock and a few rows above it stay). */
-    private boolean levelFits(int level) {
+    public boolean levelFits(int level) {
         return levelRows(level)[1] > this.getCommandSenderWorld().getMinBuildHeight() + 5;
     }
 
@@ -365,6 +370,20 @@ public class MiningArea extends AbstractWorkAreaEntity {
                     stackToBreak.push(pos.immutable());
                 }
             });
+            if (currentLevel == 0) {
+                // headroom: a level is one row, the ground above it (a slope, an overhang, leaves) is dug away two
+                // rows high, else the miner can not stand, jump or get out of the mine
+                int top = this.getOnPos().getY();
+                BlockPos.betweenClosedStream(new AABB(area.minX, top + 1, area.minZ, area.maxX, top + 2, area.maxZ)).forEach(pos -> {
+                    if (isHeadroomBlock(level, pos)) stackToBreak.push(pos.immutable());
+                });
+                // the way out at the top of the ladder: over the block the ladder hangs on
+                BlockPos behind = ladderColumn(top).relative(ladderFacing().getOpposite());
+                for (int dy = 1; dy <= 2; dy++) {
+                    BlockPos pos = behind.above(dy);
+                    if (isHeadroomBlock(level, pos)) stackToBreak.push(pos.immutable());
+                }
+            }
             return;
         }
 
@@ -610,6 +629,35 @@ public class MiningArea extends AbstractWorkAreaEntity {
 
     public boolean isOre(BlockState state){
         return state.is(Tags.Blocks.ORES);
+    }
+
+    /**
+     * A natural block (rock, earth, sand, ore, leaves) that is in the way of the miner's head in a levels mine:
+     * it is dug away. Never what was built (a mine building), a ladder or the block it hangs on.
+     */
+    public boolean isHeadroomBlock(Level level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        if (isAir(state) || state.getCollisionShape(level, pos).isEmpty()) return false;
+        if (!level.getFluidState(pos).isEmpty() || shouldIgnore(state) || holdsLadder(level, pos)) return false;
+        if (state.getDestroySpeed(level, pos) < 0) return false;
+        return isNaturalRock(state);
+    }
+
+    /** May be dug to free the miner's head here: a natural block at most one beside the area, two above its top. */
+    public boolean mayClearForHead(Level level, BlockPos pos) {
+        AABB box = this.getArea();
+        if (pos.getX() < box.minX - 1 || pos.getX() > box.maxX + 1 || pos.getZ() < box.minZ - 1 || pos.getZ() > box.maxZ + 1) return false;
+        if (pos.getY() > box.maxY + 2) return false;
+        return isHeadroomBlock(level, pos);
+    }
+
+    public static boolean isNaturalRock(BlockState state) {
+        return state.is(net.minecraft.tags.BlockTags.BASE_STONE_OVERWORLD) || state.is(net.minecraft.tags.BlockTags.BASE_STONE_NETHER)
+                || state.is(net.minecraft.tags.BlockTags.DIRT) || state.is(net.minecraft.tags.BlockTags.SAND)
+                || state.is(net.minecraft.tags.BlockTags.TERRACOTTA) || state.is(net.minecraft.tags.BlockTags.LEAVES)
+                || state.is(net.minecraft.tags.BlockTags.ICE) || state.is(Tags.Blocks.ORES) || state.is(Tags.Blocks.STONE)
+                || state.is(Tags.Blocks.GRAVEL) || state.is(Tags.Blocks.SANDSTONE) || state.is(Blocks.CLAY)
+                || state.is(Blocks.CALCITE) || state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.POWDER_SNOW);
     }
 
     public boolean isAir(BlockState state){

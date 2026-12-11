@@ -26,7 +26,14 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityTeleportEvent;
+import net.minecraftforge.event.entity.EntityTravelToDimensionEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 import javax.annotation.Nullable;
@@ -42,7 +49,7 @@ import java.util.*;
  * {@link SimulationData}: the area its state, the worker his tool and items, a storage the items in its chests.
  * The changes of the simulation are kept in these files and put into the real entity when it ticks again.
  * <ul>
- *     <li>Only an area with a worker works. Areas without a worker are just not simulated.</li>
+ *     <li>Only an area with a worker works. Areas without a worker are just not simulated, fields only grow.</li>
  *     <li>At most {@code SimulationMaxDays} days after a player was near the last time.</li>
  *     <li>The step of the time since the last step is done when the area ticks again, so no time is lost.</li>
  * </ul>
@@ -76,6 +83,59 @@ public final class WorkersSimulation {
         return WorkersServerConfig.SimulationEfficiency.get();
     }
 
+    /** Random ticks (growth) only happen within this many blocks of a player (vanilla: 128 from the chunk middle). */
+    private static final double RANDOM_TICK_RANGE = 128.0D;
+
+    /**
+     * No player near enough for random ticks: a loaded chunk there (the spawn chunks, a chunk loader) lets the
+     * entities tick, but no sapling or crop grows. Workers and areas there stop and count as away, the simulation
+     * works for them (with the growth of the time) until a player comes near.
+     */
+    public static boolean isUnattended(ServerLevel level, double x, double z) {
+        double middleX = (net.minecraft.util.Mth.floor(x) >> 4 << 4) + 8.0D;
+        double middleZ = (net.minecraft.util.Mth.floor(z) >> 4 << 4) + 8.0D;
+        for (net.minecraft.server.level.ServerPlayer player : level.players()) {
+            if (player.isSpectator()) continue;
+            double dx = player.getX() - middleX, dz = player.getZ() - middleZ;
+            if (dx * dx + dz * dz < RANDOM_TICK_RANGE * RANDOM_TICK_RANGE) return false;
+        }
+        return true;
+    }
+
+    /**
+     * The area stops because no player is near any more, or it is unloaded with its chunk: it is read now, the
+     * simulation starts from what is there when the player left (else from the last copy). Only when all of its
+     * blocks are still loaded; else the last copy stays.
+     */
+    public static void onAreaLeft(AbstractWorkAreaEntity area) {
+        if (!(area.level() instanceof ServerLevel level) || !isEnabled()) return;
+        AreaSimulator simulator = AreaSimulator.of(area);
+        if (simulator == null || !simulator.ready(area)) return;
+        SimulationData data = SimulationData.get(level.getServer());
+        AreaEntry entry = data.areas.get(area.getUUID());
+        // not known yet, or what was simulated before is not in the world yet: the copy would not fit it
+        if (entry == null || !entry.pending.isEmpty()) return;
+        try {
+            CompoundTag state = simulator.snapshot(area, level);
+            entry.state = state != null ? state : new CompoundTag();
+            data.setDirty();
+            SimulationLog.info("area {} {} left, read: {}", entry.kind, entry.id, state == null ? "nothing to simulate" : describe(entry.state));
+        } catch (RuntimeException e) {
+            WorkersMain.LOGGER.error("Workers: could not read area {} for the simulation", area.getUUID(), e);
+        }
+    }
+
+    /** The worker stops because no player is near any more: his copy now. */
+    public static void onWorkerLeft(AbstractWorkerEntity worker) {
+        if (!(worker.level() instanceof ServerLevel level) || !isEnabled()) return;
+        SimulationData data = SimulationData.get(level.getServer());
+        WorkerEntry entry = data.workers.get(worker.getUUID());
+        if (entry == null || entry.hasPending()) return;
+        copyWorker(worker, entry);
+        data.setDirty();
+        SimulationLog.info("worker {} {} left, copied", entry.kind, entry.id);
+    }
+
     /** Ticks after the last visit of a player in which an area still works. */
     public static long getMaxAway() {
         return WorkersServerConfig.SimulationMaxDays.get() * 24000L;
@@ -86,6 +146,45 @@ public final class WorkersSimulation {
     }
 
     // ------------------------------------------------------------------ hooks of the entities
+
+    /** Time an area may use per tick to put its changes into the world: while the player is on his way, when he is near. */
+    private static final long AWAY_BUDGET_NANOS = 4_000_000L;
+    private static final long NEAR_BUDGET_NANOS = 10_000_000L;
+    private static long applyBudgetNanos = NEAR_BUDGET_NANOS;
+
+    /** Time the {@link AreaSimulator#apply} running now may use, see {@link AreaSimulator#applyEarly}. */
+    public static long applyBudgetNanos() {
+        return applyBudgetNanos;
+    }
+
+    /**
+     * Every tick of a loaded work area, also while no player is near (then it does not tick otherwise): changes
+     * that take many ticks ({@link AreaSimulator#applyEarly}) go into the world a part per tick, while the player
+     * is still on his way.
+     */
+    public static void onAreaLoadedTick(AbstractWorkAreaEntity area, boolean near) {
+        if (!(area.level() instanceof ServerLevel level) || !isEnabled()) return;
+        SimulationData data = SimulationData.get(level.getServer());
+        AreaEntry entry = data.areas.get(area.getUUID());
+        if (entry == null || entry.pending.isEmpty()) return;
+        AreaSimulator simulator = AreaSimulator.of(area);
+        if (simulator == null || !simulator.applyEarly(entry.pending) || !simulator.ready(area)) return;
+        applyBudgetNanos = near ? NEAR_BUDGET_NANOS : AWAY_BUDGET_NANOS;
+        try {
+            if (simulator.apply(area, entry.pending, level)) {
+                SimulationLog.info("area {} {} booked into the world ({})", entry.kind, entry.id, near ? "player near" : "before the player is near");
+                entry.pending = new CompoundTag();
+                CompoundTag state = simulator.snapshot(area, level);
+                entry.state = state != null ? state : new CompoundTag();
+            }
+        } catch (RuntimeException e) {
+            WorkersMain.LOGGER.error("Workers: could not put the simulation into area {}", area.getUUID(), e);
+            entry.pending = new CompoundTag();
+        } finally {
+            applyBudgetNanos = NEAR_BUDGET_NANOS;
+        }
+        data.setDirty();
+    }
 
     /** Every 20 ticks of a ticking work area (server). */
     public static void onAreaTick(AbstractWorkAreaEntity area) {
@@ -107,11 +206,13 @@ public final class WorkersSimulation {
             entry = new AreaEntry(area.getUUID());
             entry.lastTick = now;
             entry.lastStep = now;
+            entry.lastStepClock = data.randomTickClock;
             entry.lastVisit = now;
             data.areas.put(entry.id, entry);
         }
         entry.kind = simulator.id();
         fillBase(entry, level, area.getOnPos(), area.getPlayerUUID(), area.getTeamStringID());
+        entry.teamAccess = area.getTeamAccess();
 
         boolean wasAway = !created && now - entry.lastTick > INACTIVE;
         // the time since the last step, before anything of the real area is used again
@@ -121,6 +222,7 @@ public final class WorkersSimulation {
         }
         entry.lastTick = now;
         entry.lastStep = now;
+        entry.lastStepClock = data.randomTickClock;
         if (visited) entry.lastVisit = now;
 
         if (!simulator.ready(area)) {
@@ -186,8 +288,23 @@ public final class WorkersSimulation {
             entry.areas.addAll(areas);
         }
         else if (worker.getCurrentWorkArea() != null) {
+            // without an assignment he goes from area to area: the ones he worked at lately, the one now newest
+            UUID current = worker.getCurrentWorkArea().getUUID();
+            entry.visited.remove(current);
+            entry.visited.put(current, now);
+            entry.visited.values().removeIf(time -> now - time > RECENT_AREA_TICKS);
+            Iterator<UUID> oldest = entry.visited.keySet().iterator();
+            while (entry.visited.size() > MAX_RECENT_AREAS && oldest.hasNext()) {
+                oldest.next();
+                oldest.remove();
+            }
             entry.areas.clear();
-            entry.areas.add(worker.getCurrentWorkArea().getUUID());
+            entry.areas.addAll(entry.visited.keySet());
+        }
+        else if (entry.areas.isEmpty()) {
+            // he has not started yet (hungry, no tool, night): the area he would work at, so he is simulated there
+            AbstractWorkAreaEntity near = nearestArea(level, worker);
+            if (near != null) entry.areas.add(near.getUUID());
         }
 
         boolean wasAway = !created && now - entry.lastTick > INACTIVE;
@@ -291,6 +408,7 @@ public final class WorkersSimulation {
             net.minecraft.nbt.Tag value = tag.get(key);
             if (value instanceof net.minecraft.nbt.LongArrayTag array) joiner.add(key + "=" + array.size() + " blocks");
             else if (value instanceof net.minecraft.nbt.IntArrayTag array) joiner.add(key + "=" + array.size());
+            else if (value instanceof net.minecraft.nbt.ByteArrayTag array) joiner.add(key + "=" + array.size());
             else if (value instanceof net.minecraft.nbt.ListTag list) joiner.add(key + "=" + list.size() + " entries");
             else if (value instanceof CompoundTag compound && compound.size() > 4) joiner.add(key + "={" + compound.size() + " keys}");
             else joiner.add(key + "=" + value);
@@ -318,8 +436,86 @@ public final class WorkersSimulation {
         public void onServerTick(TickEvent.ServerTickEvent event) {
             if (event.phase != TickEvent.Phase.END) return;
             MinecraftServer server = event.getServer();
-            if (server == null || server.getTickCount() % 20 != 0 || !isEnabled()) return;
+            if (server == null || !isEnabled()) return;
+            // random ticks of this tick, with the rule as it is now
+            SimulationData data = SimulationData.get(server);
+            data.randomTickClock += server.getGameRules().getInt(net.minecraft.world.level.GameRules.RULE_RANDOMTICKING);
+            if (server.getTickCount() % 20 == 0) data.setDirty();
+            if (!STOPPED_CHUNKS.isEmpty()) readStoppedChunks(server);
+            if (server.getTickCount() % 20 != 0) return;
             tick(server);
+        }
+
+        /**
+         * A chunk stops ticking its entities (the player walked away): its areas stop now. They are read at the end
+         * of the tick, then the chunk is a border chunk and its blocks are still loaded.
+         */
+        @SubscribeEvent
+        public void onTicketLevel(ChunkTicketLevelUpdatedEvent event) {
+            if (!isEnabled() || event.getOldTicketLevel() > ENTITY_TICKING_LEVEL || event.getNewTicketLevel() <= ENTITY_TICKING_LEVEL) return;
+            STOPPED_CHUNKS.computeIfAbsent(event.getLevel().dimension(), key -> new HashSet<>()).add(event.getChunkPos());
+        }
+
+        /** The chunks of the player unload at once (no border chunks): the areas around him are read before. */
+        @SubscribeEvent
+        public void onLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+            if (event.getEntity() instanceof ServerPlayer player) readAround(player.serverLevel(), player.blockPosition());
+        }
+
+        @SubscribeEvent
+        public void onChangeDimension(EntityTravelToDimensionEvent event) {
+            if (event.getEntity() instanceof ServerPlayer player) readAround(player.serverLevel(), player.blockPosition());
+        }
+
+        @SubscribeEvent
+        public void onTeleport(EntityTeleportEvent event) {
+            if (!(event.getEntity() instanceof ServerPlayer player)) return;
+            double dx = event.getTargetX() - player.getX(), dz = event.getTargetZ() - player.getZ();
+            if (dx * dx + dz * dz > VISIT_RANGE * VISIT_RANGE) readAround(player.serverLevel(), player.blockPosition());
+        }
+
+        /** The game time stops with the server: the areas are read as they are now. */
+        @SubscribeEvent
+        public void onServerStopping(ServerStoppingEvent event) {
+            if (!isEnabled()) return;
+            SimulationData data = SimulationData.get(event.getServer());
+            List<UUID> ids = new ArrayList<>(data.areas.keySet());
+            for (ServerLevel level : event.getServer().getAllLevels()) {
+                WorkAreaIndex index = WorkAreaIndex.get(level);
+                for (UUID id : ids) {
+                    AbstractWorkAreaEntity area = index.get(id);
+                    if (area != null) onAreaLeft(area);
+                }
+            }
+            STOPPED_CHUNKS.clear();
+        }
+    }
+
+    /** Highest ticket level at which a chunk ticks its entities (vanilla 1.20.1). */
+    private static final int ENTITY_TICKING_LEVEL = 31;
+    /** Chunks that stopped ticking their entities in this tick, read at its end. */
+    private static final Map<ResourceKey<net.minecraft.world.level.Level>, Set<Long>> STOPPED_CHUNKS = new HashMap<>();
+
+    private static void readStoppedChunks(MinecraftServer server) {
+        for (Map.Entry<ResourceKey<net.minecraft.world.level.Level>, Set<Long>> entry : STOPPED_CHUNKS.entrySet()) {
+            ServerLevel level = server.getLevel(entry.getKey());
+            if (level == null) continue;
+            List<ChunkPos> chunks = new ArrayList<>();
+            for (long chunk : entry.getValue()) chunks.add(new ChunkPos(chunk));
+            for (AbstractWorkAreaEntity area : WorkAreaIndex.get(level).inChunks(AbstractWorkAreaEntity.class, chunks)) {
+                // a chunk that ticks again in the same tick (player came back) needs no copy
+                if (!level.isPositionEntityTicking(area.blockPosition())) onAreaLeft(area);
+            }
+        }
+        STOPPED_CHUNKS.clear();
+    }
+
+    /** Reads the areas in the view distance around the position, before their chunks unload all at once. */
+    private static void readAround(ServerLevel level, BlockPos pos) {
+        if (!isEnabled()) return;
+        int range = (level.getServer().getPlayerList().getViewDistance() + 1) * 16;
+        for (AbstractWorkAreaEntity area : WorkAreaIndex.get(level).inRange(AbstractWorkAreaEntity.class, pos, range)) {
+            onAreaLeft(area);
         }
     }
 
@@ -346,8 +542,8 @@ public final class WorkersSimulation {
         ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, entry.dimension));
         if (level == null) return; // try again when the dimension is there
 
-        List<WorkerEntry> workers = workersOf(data, entry, now);
-        if (ticks > 0 && simulator != null && !entry.state.isEmpty() && !workers.isEmpty()) {
+        List<WorkerEntry> workers = workersOf(server, data, entry, now);
+        if (ticks > 0 && simulator != null && !entry.state.isEmpty() && (!workers.isEmpty() || simulator.worksWithoutWorkers())) {
             SimulationStep step = new SimulationStep(server, level, data, entry, workers, ticks, getEfficiency());
             try {
                 simulator.step(step);
@@ -368,16 +564,42 @@ public final class WorkersSimulation {
                     : simulator == null ? "no simulator" : entry.state.isEmpty() ? "nothing to simulate there" : "no worker away";
             SimulationLog.info("step {} {} at {}: skipped, {}", entry.kind, entry.id, entry.pos.toShortString(), reason);
         }
-        // without a worker nothing happens, and that time is not made up later
+        // without a worker nothing happens (fields still grow), and that time is not made up later
         entry.lastStep = now;
+        entry.lastStepClock = data.randomTickClock;
         data.setDirty();
     }
 
-    /** The workers of the area that were away since its last step. */
-    private static List<WorkerEntry> workersOf(SimulationData data, AreaEntry area, long now) {
+    /**
+     * A step for booking now, at the area (the time away of Dynamic Trees is played in the world at load): items go
+     * into the storage of the workers and tools wear like in a step.
+     */
+    public static SimulationStep bookingStep(ServerLevel level, UUID areaId, Collection<UUID> workerIds) {
+        MinecraftServer server = level.getServer();
+        SimulationData data = SimulationData.get(server);
+        AreaEntry entry = data.areas.get(areaId);
+        if (entry == null) entry = new AreaEntry(areaId);
+        List<WorkerEntry> workers = new ArrayList<>();
+        for (UUID id : workerIds) {
+            WorkerEntry worker = data.workers.get(id);
+            if (worker != null) workers.add(worker);
+        }
+        return new SimulationStep(server, level, data, entry, workers, 0L, getEfficiency());
+    }
+
+    /** A worker without an assignment works offline at the areas he worked at in this time, at most this many. */
+    private static final long RECENT_AREA_TICKS = 24000L;
+    private static final int MAX_RECENT_AREAS = 4;
+
+    /**
+     * The workers of the area that were away since its last step and may still work there like
+     * {@code AbstractWorkAreaEntity.canWorkHere}: the owner's, or of its team (faction) when it gives the team access.
+     */
+    private static List<WorkerEntry> workersOf(MinecraftServer server, SimulationData data, AreaEntry area, long now) {
         List<WorkerEntry> list = new ArrayList<>();
         for (WorkerEntry worker : data.workers.values()) {
             if (!worker.areas.contains(area.id) || !worker.dimension.equals(area.dimension)) continue;
+            if (!mayAccess(area, area.teamAccess, worker, teamOf(server, worker))) continue;
             boolean away = now - worker.lastTick > INACTIVE || worker.activeSince > area.lastStep;
             if (away) list.add(worker);
         }
@@ -385,6 +607,32 @@ public final class WorkersSimulation {
     }
 
     // ------------------------------------------------------------------ workers
+
+    /** The nearest work area of his kind within 48 blocks that he may work at, null if there is none. */
+    @Nullable
+    private static AbstractWorkAreaEntity nearestArea(ServerLevel level, AbstractWorkerEntity worker) {
+        AbstractWorkAreaEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (AbstractWorkAreaEntity area : level.getEntitiesOfClass(AbstractWorkAreaEntity.class, worker.getBoundingBox().inflate(48.0D))) {
+            if (area.isRemoved() || !fits(worker, area) || !area.canWorkHere(worker)) continue;
+            double distance = area.distanceToSqr(worker);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = area;
+            }
+        }
+        return best;
+    }
+
+    private static boolean fits(AbstractWorkerEntity worker, AbstractWorkAreaEntity area) {
+        return worker instanceof com.talhanation.workers.entities.LumberjackEntity && area instanceof com.talhanation.workers.entities.workarea.LumberArea
+                || worker instanceof com.talhanation.workers.entities.FarmerEntity && area instanceof com.talhanation.workers.entities.workarea.CropArea
+                || worker instanceof com.talhanation.workers.entities.MinerEntity && area instanceof com.talhanation.workers.entities.workarea.MiningArea
+                || worker instanceof com.talhanation.workers.entities.FishermanEntity && area instanceof com.talhanation.workers.entities.workarea.FishingArea
+                || worker instanceof com.talhanation.workers.entities.AnimalFarmerEntity && area instanceof com.talhanation.workers.entities.workarea.AnimalPenArea
+                || worker instanceof com.talhanation.workers.entities.CookEntity && area instanceof com.talhanation.workers.entities.workarea.KitchenArea
+                || worker instanceof com.talhanation.workers.entities.CraftsmanEntity && area instanceof com.talhanation.workers.entities.workarea.WorkshopArea;
+    }
 
     /** Kind of the worker as the simulators know it, the entity name without "_entity". */
     public static String workerKind(AbstractWorkerEntity worker) {
@@ -405,6 +653,7 @@ public final class WorkersSimulation {
     private static void applyWorker(AbstractWorkerEntity worker, WorkerEntry entry) {
         SimulationLog.info("worker {} {} booked: removed {} | added {} | tool damage {}", entry.kind, entry.id,
                 SimulationLog.items(entry.removed), SimulationLog.stacks(entry.added), SimulationLog.items(entry.damage));
+        if (!entry.handAdded.isEmpty()) SimulationLog.info("worker {} {} booked: into his hand {}", entry.kind, entry.id, entry.handAdded);
         for (Map.Entry<Item, Integer> removed : entry.removed.entrySet()) {
             int left = removed.getValue();
             for (int i = 6; i < worker.getInventory().getContainerSize() && left > 0; i++) {
@@ -424,6 +673,14 @@ public final class WorkersSimulation {
         for (ItemStack stack : entry.added) {
             ItemStack rest = worker.addItem(stack.copy());
             if (!rest.isEmpty()) Containers.dropItemStack(worker.level(), worker.getX(), worker.getY(), worker.getZ(), rest);
+        }
+        // a tool from the storage he took into his empty hand (his bag was full)
+        if (!entry.handAdded.isEmpty()) {
+            if (worker.getMainHandItem().isEmpty()) worker.setItemInHand(InteractionHand.MAIN_HAND, entry.handAdded.copy());
+            else {
+                ItemStack rest = worker.addItem(entry.handAdded.copy());
+                if (!rest.isEmpty()) Containers.dropItemStack(worker.level(), worker.getX(), worker.getY(), worker.getZ(), rest);
+            }
         }
         for (Map.Entry<Item, Integer> damage : entry.damage.entrySet()) {
             ItemStack tool = worker.getMainHandItem().is(damage.getKey()) ? worker.getMainHandItem() : null;
@@ -546,35 +803,69 @@ public final class WorkersSimulation {
     }
 
     /**
-     * The storage the worker brings his things to: the one he used last, else the nearest one in range that lets
-     * him in. Null if there is none.
+     * The storages of the worker in the order he goes to them, like {@code AbstractChestGoal.scanAvailableStorageAreas}:
+     * the one he used last, then the others in range that are set for his job, the nearest first. With anyType also
+     * the other storages he may take from (his owner's or his team's), after those.
      */
-    @Nullable
-    public static StockEntry findStorage(SimulationData data, WorkerEntry worker) {
-        if (worker.lastStorage != null) {
-            StockEntry last = data.stocks.get(worker.lastStorage);
-            if (last != null && allows(last, worker)) return last;
-        }
-        StockEntry best = null;
-        double bestDistance = (double) AbstractWorkerEntity.STORAGE_RANGE * AbstractWorkerEntity.STORAGE_RANGE;
+    public static List<StockEntry> findStorages(MinecraftServer server, SimulationData data, WorkerEntry worker, boolean anyType) {
+        String team = teamOf(server, worker);
+        StockEntry last = worker.lastStorage != null ? data.stocks.get(worker.lastStorage) : null;
+        double range = (double) AbstractWorkerEntity.STORAGE_RANGE * AbstractWorkerEntity.STORAGE_RANGE;
+        List<StockEntry> forJob = new ArrayList<>();
+        List<StockEntry> other = new ArrayList<>();
         for (StockEntry stock : data.stocks.values()) {
-            if (!allows(stock, worker)) continue;
-            double distance = stock.pos.distSqr(worker.pos);
-            if (distance <= bestDistance) {
-                bestDistance = distance;
-                best = stock;
-            }
+            if (!stock.kind.equals("storage") || !stock.dimension.equals(worker.dimension)) continue;
+            if (stock != last && stock.pos.distSqr(worker.pos) > range) continue;
+            if (!mayAccess(stock, stock.teamAccess, worker, team)) continue;
+            if (allowsJob(stock, worker)) forJob.add(stock);
+            else if (anyType) other.add(stock);
         }
-        return best;
+        Comparator<StockEntry> nearest = Comparator.comparingDouble(stock -> stock.pos.distSqr(worker.pos));
+        forJob.sort(Comparator.comparing((StockEntry stock) -> stock != last).thenComparing(nearest));
+        other.sort(nearest);
+        forJob.addAll(other);
+        return forJob;
     }
 
-    /** Like {@code StorageArea.canWorkHere}: owner or team, and the type of the worker is ticked. */
-    private static boolean allows(StockEntry stock, WorkerEntry worker) {
-        if (!stock.kind.equals("storage") || !stock.dimension.equals(worker.dimension) || worker.storageType < 0) return false;
-        boolean owner = stock.owner != null && stock.owner.equals(worker.owner);
-        boolean team = stock.teamAccess && !stock.team.isEmpty() && stock.team.equals(worker.team);
-        if (!owner && !team) return false;
+    /**
+     * The storages around a kitchen or workshop the worker may use for his job, nearest to it first, like
+     * {@code CookWorkGoal.findStorages} and {@code CraftsmanWorkGoal.refreshStorages}.
+     */
+    public static List<StockEntry> findStoragesAt(MinecraftServer server, SimulationData data, WorkerEntry worker, AreaEntry area) {
+        String team = teamOf(server, worker);
+        double range = (double) AbstractWorkerEntity.STORAGE_RANGE * AbstractWorkerEntity.STORAGE_RANGE;
+        List<StockEntry> list = new ArrayList<>();
+        for (StockEntry stock : data.stocks.values()) {
+            if (!stock.kind.equals("storage") || !stock.dimension.equals(area.dimension)) continue;
+            if (stock.pos.distSqr(area.pos) > range) continue;
+            if (mayAccess(stock, stock.teamAccess, worker, team) && allowsJob(stock, worker)) list.add(stock);
+        }
+        list.sort(Comparator.comparingDouble(stock -> stock.pos.distSqr(area.pos)));
+        return list;
+    }
+
+    /** The type of the worker is ticked at the storage (the storekeeper works at every one). */
+    private static boolean allowsJob(StockEntry stock, WorkerEntry worker) {
         if ("storekeeper".equals(worker.kind)) return true;
-        return (stock.typeMask & (1 << worker.storageType)) != 0;
+        return worker.storageType >= 0 && (stock.typeMask & (1 << worker.storageType)) != 0;
+    }
+
+    /**
+     * Like {@code AbstractWorkAreaEntity.canWorkHere}: an owned worker of the same owner, or of the area's team
+     * (faction) when the area gives its team access.
+     */
+    private static boolean mayAccess(SimulationData.Entry area, boolean teamAccess, WorkerEntry worker, String team) {
+        if (worker.owner == null) return false;
+        if (worker.owner.equals(area.owner)) return true;
+        return teamAccess && !area.team.isEmpty() && area.team.equals(team);
+    }
+
+    /**
+     * The team (faction) of the worker as it is now: the scoreboard keeps it for unloaded workers too, so leaving or
+     * disbanding a faction while he is away counts at once. Empty without a team.
+     */
+    private static String teamOf(MinecraftServer server, WorkerEntry worker) {
+        PlayerTeam team = server.getScoreboard().getPlayersTeam(worker.id.toString());
+        return team != null ? team.getName() : "";
     }
 }

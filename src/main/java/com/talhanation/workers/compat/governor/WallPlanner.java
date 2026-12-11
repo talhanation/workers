@@ -397,7 +397,9 @@ public final class WallPlanner {
         BlockPos anchor = inv.anchor();
         plan.sort(Comparator.comparingDouble((Piece p) -> p.chunk().getMiddleBlockPosition(anchor.getY()).distSqr(anchor))
                 .thenComparingInt(p -> p.side().get2DDataValue()).thenComparingInt(Piece::segment));
-        String reason = "no_template";
+        // nothing could be tried now (every piece left waits a few days after it found no place): say that, not
+        // "no template"
+        String reason = "wall_retry";
         String arg = "";
         int tried = 0;
         for (Piece piece : plan) {
@@ -1034,6 +1036,7 @@ public final class WallPlanner {
         Map<Direction, List<ChunkPos>> bySide = borderSides(inv);
         CompoundTag player = md.getCompound("playerGates");
         CompoundTag noAuto = md.getCompound("noAutoGate");
+        CompoundTag autoGates = md.getCompound(AUTO_GATES);
         // one water check for all sides: a coast is flooded once, not once per chunk side
         SiteFinder.WaterBodies water = new SiteFinder.WaterBodies(inv.level);
         // the middles of the road tiles, parsed once (not once per chunk of the border)
@@ -1062,6 +1065,21 @@ public final class WallPlanner {
                 if (!gateOnWater(water, inv.level, chunk, side)) dry.add(chunk);
             }
             if (dry.isEmpty()) continue;
+            // the gate chosen before stays where it is while it can: a road that comes nearer later must not move
+            // it, else the wall built there is torn down for the gate (and the road to it)
+            String kept = autoGates.getString(side.toString());
+            ChunkPos keptChunk = null;
+            if (!kept.isEmpty()) {
+                try {
+                    long pos = Long.parseLong(kept);
+                    for (ChunkPos chunk : dry) if (chunk.toLong() == pos) keptChunk = chunk;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (keptChunk != null) {
+                gates.add(keptChunk.toLong() + ":" + side);
+                continue;
+            }
             ChunkPos best = dry.get(dry.size() / 2);
             double bestDistance = (double) GATE_ROAD_REACH * GATE_ROAD_REACH;
             for (ChunkPos chunk : dry) {
@@ -1077,9 +1095,14 @@ public final class WallPlanner {
                 }
             }
             gates.add(best.toLong() + ":" + side);
+            autoGates.putString(side.toString(), Long.toString(best.toLong()));
+            md.put(AUTO_GATES, autoGates);
         }
         return gates;
     }
+
+    /** md: the chunk of the Governor's gate per side of the claim ("north" -> chunk long), so it does not move. */
+    private static final String AUTO_GATES = "autoGates";
 
     /** Columns along the side around the middle of the edge, and how far out and in, that the gate needs dry. */
     private static final int GATE_HALF_WIDTH = 4;

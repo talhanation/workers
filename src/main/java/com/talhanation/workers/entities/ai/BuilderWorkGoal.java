@@ -474,6 +474,7 @@ public class BuilderWorkGoal extends Goal {
                         if(this.builderEntity.getFollowState() == 6) this.builderEntity.setFollowState(0);
                         blockPos = null;
                         builderEntity.currentBuildArea = null;
+                        this.emptyAfterBuild();
                         this.start();
                         return;
                     }
@@ -503,6 +504,7 @@ public class BuilderWorkGoal extends Goal {
 
                     blockPos = null;
                     builderEntity.currentBuildArea = null;
+                    this.emptyAfterBuild();
                     this.start();
                 }
             }
@@ -519,8 +521,25 @@ public class BuilderWorkGoal extends Goal {
         if(builderEntity.currentBuildArea == null || !builderEntity.currentBuildArea.isRemoved()) return true;
         else {
             builderEntity.currentBuildArea = null;
+            this.emptyAfterBuild();
         }
         return false;
+    }
+
+    /**
+     * The build is finished (or its area removed): what he still asked for it is no longer needed, and what is
+     * left in his bag (materials, what he broke) goes to the storage, so the storage shows what there really is
+     * and the player or the Governor plan the next build with it. Tools and his own food he keeps.
+     */
+    private void emptyAfterBuild() {
+        builderEntity.neededItems.removeIf(need -> !"own_food".equals(need.sourceKey));
+        for (int i = 6; i < builderEntity.getInventory().getContainerSize(); i++) {
+            ItemStack stack = builderEntity.getInventory().getItem(i);
+            if (!stack.isEmpty() && !builderEntity.wantsToKeep(stack)) {
+                builderEntity.forcedDeposit = true;
+                return;
+            }
+        }
     }
 
     public void setState(State state) {

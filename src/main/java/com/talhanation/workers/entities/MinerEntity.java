@@ -57,7 +57,113 @@ public class MinerEntity extends AbstractWorkerEntity{
      */
     @Override
     protected net.minecraft.world.entity.ai.navigation.PathNavigation createNavigation(Level level) {
-        return new com.talhanation.recruits.entities.ai.navigation.RecruitPathNavigation(this, level);
+        return new com.talhanation.recruits.entities.ai.navigation.RecruitPathNavigation(this, level) {
+            // in and out of a levels mine always over its ladder: the path finder alone does not find the way
+            // up the ladder and runs straight towards the target, against the wall of the pit
+            @Override
+            public boolean moveTo(double x, double y, double z, double speed) {
+                net.minecraft.core.BlockPos via = MinerEntity.this.mineLadderWaypoint(net.minecraft.core.BlockPos.containing(x, y, z));
+                if (via != null) return super.moveTo(via.getX() + 0.5D, via.getY(), via.getZ() + 0.5D, speed);
+                return super.moveTo(x, y, z, speed);
+            }
+        };
+    }
+
+    /**
+     * The way in or out of a levels mine goes over its ladder. Returns the next step on it, or null if the
+     * miner can go straight to the target:
+     * <ul>
+     *     <li>down in the pit, the target outside: first to the ladder (on his height), on the ladder up to the
+     *     exit at its top (on the block the ladder hangs on);</li>
+     *     <li>outside, the target down in the pit: first to that exit, from there down the ladder to the height of
+     *     the target.</li>
+     * </ul>
+     */
+    @Nullable
+    public net.minecraft.core.BlockPos mineLadderWaypoint(net.minecraft.core.BlockPos target) {
+        MiningArea mine = this.levelsMineAround();
+        if (mine == null) return null;
+        Level level = this.getCommandSenderWorld();
+        net.minecraft.world.phys.AABB box = mine.getArea();
+        int top = mine.getOnPos().getY();
+        // a mine that goes on below an older one (the Governor's next area at its bottom): its ladder goes on up
+        // through the older ones, the way out is at the top of all of them
+        while (top + 1 < level.getMaxBuildHeight()
+                && level.getBlockState(mine.ladderColumn(top + 1)).is(net.minecraft.world.level.block.Blocks.LADDER)) top++;
+        net.minecraft.core.BlockPos feet = this.blockPosition();
+        boolean minerIn = inPit(box, top, feet);
+        boolean targetIn = inPit(box, top, target);
+        if (minerIn == targetIn) return null;
+
+        // the ladder: from the top down as far as it goes
+        if (!level.getBlockState(mine.ladderColumn(top)).is(net.minecraft.world.level.block.Blocks.LADDER)) return null;
+        int lowest = top;
+        while (lowest - 1 > level.getMinBuildHeight()
+                && level.getBlockState(mine.ladderColumn(lowest - 1)).is(net.minecraft.world.level.block.Blocks.LADDER)) lowest--;
+        net.minecraft.core.BlockPos exit = mine.ladderColumn(top).relative(mine.ladderFacing().getOpposite()).above();
+        boolean inColumn = feet.getX() == exit.getX() - mine.ladderFacing().getOpposite().getStepX()
+                && feet.getZ() == exit.getZ() - mine.ladderFacing().getOpposite().getStepZ();
+        boolean atExit = Math.abs(feet.getX() - exit.getX()) <= 1 && Math.abs(feet.getZ() - exit.getZ()) <= 1
+                && Math.abs(feet.getY() - exit.getY()) <= 1;
+
+        if (minerIn) {
+            // out: to the ladder, up to the exit
+            if (inColumn) return exit;
+            return mine.ladderColumn(Math.max(lowest, Math.min(top, feet.getY())));
+        }
+        // in: to the exit, down the ladder to the height of the target
+        int cellY = Math.max(lowest, Math.min(top, target.getY()));
+        if (inColumn) return feet.getY() > cellY ? mine.ladderColumn(cellY) : null;
+        if (atExit) return mine.ladderColumn(cellY);
+        return exit;
+    }
+
+    /**
+     * The miner keeps what he digs: it goes straight into his inventory instead of falling into the shaft or the
+     * tunnel behind him, where nobody picks it up. What he does not take (see {@link #isPickup}) or what does not
+     * fit falls at his feet.
+     */
+    @Override
+    protected void finalizeBlockBreak(net.minecraft.core.BlockPos pos) {
+        Level level = this.getCommandSenderWorld();
+        if (!(level instanceof net.minecraft.server.level.ServerLevel serverLevel)) {
+            super.finalizeBlockBreak(pos);
+            return;
+        }
+        BlockState state = level.getBlockState(pos);
+        net.minecraft.world.level.block.entity.BlockEntity blockEntity = level.getBlockEntity(pos);
+        List<ItemStack> drops = net.minecraft.world.level.block.Block.getDrops(state, serverLevel, pos, blockEntity, this, this.getMainHandItem());
+        level.destroyBlock(pos, false, this);
+        state.spawnAfterBreak(serverLevel, pos, this.getMainHandItem(), true);
+        for (ItemStack drop : drops) {
+            ItemStack rest = drop;
+            if (this.wantsToPickUp(drop)) {
+                int count = drop.getCount();
+                rest = this.addItem(drop);
+                this.farmedItems += count - rest.getCount();
+            }
+            if (!rest.isEmpty()) net.minecraft.world.Containers.dropItemStack(level, this.getX(), this.getY(), this.getZ(), rest);
+        }
+        this.damageMainHandItem();
+    }
+
+    /** Down in the pit of a levels mine: inside its footprint, not above the ground it was dug from. */
+    private static boolean inPit(net.minecraft.world.phys.AABB box, int top, net.minecraft.core.BlockPos pos) {
+        return pos.getY() <= top && pos.getX() >= box.minX && pos.getX() <= box.maxX && pos.getZ() >= box.minZ && pos.getZ() <= box.maxZ;
+    }
+
+    /** His levels mine, else a levels mine he stands in or right beside (after it was done). */
+    @Nullable
+    private MiningArea levelsMineAround() {
+        if (this.currentMiningArea != null && !this.currentMiningArea.isRemoved() && this.currentMiningArea.isLevels()) {
+            return this.currentMiningArea;
+        }
+        for (MiningArea area : this.getCommandSenderWorld().getEntitiesOfClass(MiningArea.class, this.getBoundingBox().inflate(24.0D, 20.0D, 24.0D))) {
+            if (area.isRemoved() || !area.isLevels()) continue;
+            net.minecraft.world.phys.AABB box = area.getArea();
+            if (this.getX() >= box.minX - 1 && this.getX() <= box.maxX + 2 && this.getZ() >= box.minZ - 1 && this.getZ() <= box.maxZ + 2) return area;
+        }
+        return null;
     }
 
     public static AttributeSupplier.Builder setAttributes() {

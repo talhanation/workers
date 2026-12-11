@@ -133,8 +133,9 @@ public class BuildArea extends AbstractWorkAreaEntity {
         this.clearHeight = tag.getInt("clearHeight");
         this.demolishTargets = tag.contains("demolishTargets") ? tag.getLongArray("demolishTargets") : null;
         this.fillWater = tag.getBoolean("fillWater");
-        // a Governor build was always started: without it the builder would skip it until someone presses Build
-        this.restoreBuild = this.paidWithCurrency || this.governorClaim != null;
+        // a started build (Build pressed, paid or from the Governor) goes on after loading: without it the builder
+        // would skip it until someone presses Build again
+        this.restoreBuild = tag.getBoolean("started") || this.paidWithCurrency || this.governorClaim != null;
         this.setFillItem(tag.contains("fillItem") ? ItemStack.of(tag.getCompound("fillItem")) : ItemStack.EMPTY);
     }
     @Override
@@ -145,6 +146,8 @@ public class BuildArea extends AbstractWorkAreaEntity {
         tag.putBoolean("alwaysShowProjection", this.getAlwaysShowProjection());
         tag.putInt("currencyPrice", this.getCurrencyPrice());
         tag.putBoolean("paidWithCurrency", this.paidWithCurrency);
+        // also while it waits for the restore after loading (started is set again a second later)
+        tag.putBoolean("started", this.started || this.restoreBuild);
         tag.putBoolean("foundation", this.getFoundation());
         tag.putBoolean("spawnWorkAreas", this.spawnWorkAreas);
         if (this.governorClaim != null) tag.putUUID("governorClaim", this.governorClaim);

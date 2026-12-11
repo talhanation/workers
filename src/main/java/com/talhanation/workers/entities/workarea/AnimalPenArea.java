@@ -259,6 +259,11 @@ public class AnimalPenArea extends AbstractWorkAreaEntity {
         this.breedTime = i;
     }
 
+    /** Ticks until the animals of the pen are fed for breeding again, for the offline simulation. */
+    public int getBreedTime() {
+        return this.breedTime;
+    }
+
     public void scanAnimalBreed(){
         if(area == null) area = this.getArea();
 

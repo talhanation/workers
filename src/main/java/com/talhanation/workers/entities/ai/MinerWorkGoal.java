@@ -53,6 +53,10 @@ public class MinerWorkGoal extends Goal {
     private int moveSince;
     /** {@link MiningArea#getAreaChanges()} of the current area when he took it. */
     private int seenAreaChanges;
+    /** Levels mode: a block over his head he digs away because he stands stuck under it. */
+    private BlockPos headBlock;
+    private net.minecraft.world.phys.Vec3 stillPos;
+    private int stillSince;
 
     public MinerWorkGoal(MinerEntity minerEntity) {
         this.minerEntity = minerEntity;
@@ -95,6 +99,8 @@ public class MinerWorkGoal extends Goal {
         if(!isMiningAreaAvailable()) return;
 
         if(checkPlaceTorch()) return;
+
+        if(this.clearHeadroom()) return;
 
         if(state != State.SELECT_WORK_AREA && this.minerEntity.currentMiningArea == null){
             this.blockPos = null;
@@ -409,6 +415,53 @@ public class MinerWorkGoal extends Goal {
     // ------------------------------------------------------------------ levels mode
 
     /**
+     * Levels mode: he wants to move but has not moved for 3 seconds and a natural block is over his head (he can
+     * not jump or climb out): he digs it away. The block is dug to the end, he does nothing else meanwhile.
+     * @return true while he digs such a block
+     */
+    private boolean clearHeadroom() {
+        MiningArea mine = minerEntity.currentMiningArea;
+        if (mine == null || !mine.isLevels()) {
+            this.headBlock = null;
+            this.stillPos = null;
+            return false;
+        }
+        Level level = minerEntity.getCommandSenderWorld();
+        if (headBlock != null) {
+            BlockState state = level.getBlockState(headBlock);
+            if (!mine.mayClearForHead(level, headBlock)) {
+                this.headBlock = null;
+                this.stillPos = null;
+                return false;
+            }
+            minerEntity.getNavigation().stop();
+            minerEntity.getLookControl().setLookAt(headBlock.getCenter());
+            minerEntity.changeTool(state);
+            minerEntity.mineBlock(headBlock);
+            minerEntity.swing(InteractionHand.MAIN_HAND);
+            return true;
+        }
+        if (stillPos == null || minerEntity.position().distanceToSqr(stillPos) > 0.25D) {
+            this.stillPos = minerEntity.position();
+            this.stillSince = minerEntity.tickCount;
+            return false;
+        }
+        if (minerEntity.tickCount - stillSince < 60 || minerEntity.tickCount % 10 != 0) return false;
+        boolean wantsToMove = minerEntity.getNavigation().isInProgress() || state == State.DESCEND
+                || state == State.SHAFT || state == State.MOVE_TO_WORK_AREA;
+        if (!wantsToMove) return false;
+        BlockPos feet = minerEntity.blockPosition();
+        for (BlockPos pos : new BlockPos[]{feet.above(), feet.above(2)}) {
+            if (mine.mayClearForHead(level, pos)) {
+                this.headBlock = pos.immutable();
+                this.stillSince = minerEntity.tickCount;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Digs the ladder column of the current level from the top down and puts a ladder into every cell (a block
      * behind it where the wall is open). He stays beside the column while digging, never above the hole.
      * @return true while there is still something to do
@@ -555,6 +608,13 @@ public class MinerWorkGoal extends Goal {
                 }
 
                 this.moveTarget = null;
+                // only what lies open to a free space (or right at him): never a pocket deep in the rock, where
+                // nobody can get to (and so no tunnel or stairs without a way to it)
+                if(minerEntity.distanceToSqr(blockPos.getCenter()) > 6.25D && !this.isReachableNow(blockPos)){
+                    this.blockPos = null;
+                    blockBreakTime = 0;
+                    return true;
+                }
                 this.minerEntity.changeTool(state);
 
                 this.minerEntity.mineBlock(blockPos);

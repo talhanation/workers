@@ -18,6 +18,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.*;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -392,10 +393,10 @@ public class LumberArea extends AbstractWorkAreaEntity {
                 BlockPos below = pos.below();
                 BlockState belowState = world.getBlockState(below);
 
-                if (canSustainSapling(belowState) && world.isEmptyBlock(pos)) {
+                if (canSustainSapling(belowState) && isFree(world, pos)) {
                     boolean enoughSpace = true;
                     for (int i = 1; i <= 4; i++) {
-                        if (!world.isEmptyBlock(pos.above(i))) {
+                        if (!isFree(world, pos.above(i))) {
                             enoughSpace = false;
                             break;
                         }
@@ -413,6 +414,33 @@ public class LumberArea extends AbstractWorkAreaEntity {
 
     private boolean canSustainSapling(BlockState belowState) {
         return belowState.is(BlockTags.DIRT);
+    }
+
+    /** Empty, or only grass and the like that the lumberjack clears for a sapling. */
+    public static boolean isFree(BlockGetter level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        return state.isAir() || isClearable(state, level, pos);
+    }
+
+    /**
+     * Grass, ferns, flowers, snow layers and the like: no real block (nothing to stand on), the lumberjack clears it
+     * for a sapling. Not water, leaves, saplings or torches.
+     */
+    public static boolean isClearable(BlockState state, BlockGetter level, BlockPos pos) {
+        if (state.isAir() || !state.getFluidState().isEmpty() || state.is(BlockTags.LEAVES) || state.is(BlockTags.SAPLINGS)) return false;
+        if (WorkersMain.isDynamicTreesInstalled && DynamicTrees.isDynamicTreesSapling(state.getBlock())) return false;
+        if (!state.is(BlockTags.REPLACEABLE) && !state.is(BlockTags.REPLACEABLE_BY_TREES) && !state.is(BlockTags.FLOWERS)) return false;
+        return state.getCollisionShape(level, pos).isEmpty();
+    }
+
+    /** Clears grass and the like on the spot and the 4 blocks above it. @return true if the spot is free now */
+    public static boolean clearForSapling(Level level, BlockPos pos, boolean drops) {
+        for (int i = 0; i <= 4; i++) {
+            BlockPos at = pos.above(i);
+            BlockState state = level.getBlockState(at);
+            if (isClearable(state, level, at)) level.destroyBlock(at, drops);
+        }
+        return level.getBlockState(pos).isAir();
     }
 
 

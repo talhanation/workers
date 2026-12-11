@@ -433,11 +433,47 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         this.setCanPickUpLoot(true);
     }
 
+    /**
+     * Recruits keeps the 3x3 chunks around every chunk loader loaded, so his work area never unloaded and was
+     * never simulated. With the offline simulation he loads no chunks: away from the players his area unloads and
+     * the simulation works for it. Merchants and couriers travel and have no simulation: they keep loading.
+     */
+    @Override
+    public boolean shouldLoadChunk() {
+        if (this instanceof MerchantEntity || this instanceof CourierEntity) return super.shouldLoadChunk();
+        return !WorkersSimulation.isEnabled() && super.shouldLoadChunk();
+    }
+
+    private boolean unattended;
+    /** Game time of the last check; not Long.MIN_VALUE: now - MIN_VALUE overflows and the check never ran. */
+    private long unattendedCheck = -1000L;
+
+    /**
+     * Loaded, but no player near (spawn chunks, a chunk loader): entities tick there, but nothing grows. He then
+     * stands still like in an unloaded chunk and the offline simulation does his work, until a player comes near.
+     * Not merchants and couriers: they travel and have no simulation.
+     */
+    public boolean isUnattended() {
+        if (this instanceof MerchantEntity || this instanceof CourierEntity) return false;
+        if (!WorkersSimulation.isEnabled() || !(this.getCommandSenderWorld() instanceof ServerLevel level)) return false;
+        long time = level.getGameTime();
+        if (time - unattendedCheck >= 20L || time < unattendedCheck) {
+            unattendedCheck = time;
+            boolean was = unattended;
+            unattended = WorkersSimulation.isUnattended(level, this.getX(), this.getZ());
+            // the player just left: his tools and his bag now are what the simulation works with
+            if (unattended && !was) WorkersSimulation.onWorkerLeft(this);
+        }
+        return unattended;
+    }
+
     public double getDistanceToOwner(){
         return this.getOwner() != null ? this.distanceToSqr(this.getOwner()) : 1D;
     }
 
     public void tick() {
+        // no player near: nothing grows here (random ticks), the simulation works for him as if he were unloaded
+        if(!this.getCommandSenderWorld().isClientSide() && this.isUnattended()) return;
         super.tick();
         if(this.getCommandSenderWorld().isClientSide()) return;
         // not working now (night, follow, hold ...): when the work starts again he takes the nearest work area
@@ -711,6 +747,10 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
         // dead or removed for good: no more simulation (unloading and journeys keep it)
         if (!this.getCommandSenderWorld().isClientSide() && this.getRemovalReason() != null && this.getRemovalReason().shouldDestroy()) {
             WorkersSimulation.forget(this);
+        }
+        // unloaded with his chunk: his tools and his bag now are what the simulation works with
+        else if (!this.getCommandSenderWorld().isClientSide() && !unattended && this.getRemovalReason() == RemovalReason.UNLOADED_TO_CHUNK) {
+            WorkersSimulation.onWorkerLeft(this);
         }
     }
 

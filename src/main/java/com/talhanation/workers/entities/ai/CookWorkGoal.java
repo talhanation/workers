@@ -845,7 +845,7 @@ public class CookWorkGoal extends Goal {
         return kitchenRecipes;
     }
 
-    private static boolean isKitchenRecipe(CraftingRecipe recipe) {
+    public static boolean isKitchenRecipe(CraftingRecipe recipe) {
         boolean hasIngredient = false;
         for (Ingredient ingredient : recipe.getIngredients()) {
             if (ingredient.isEmpty()) continue;
@@ -860,7 +860,7 @@ public class CookWorkGoal extends Goal {
     }
 
     /** Food and typical baking items. Gold, honey blocks and the like are no kitchen ingredients. */
-    private static boolean isKitchenIngredient(ItemStack stack) {
+    public static boolean isKitchenIngredient(ItemStack stack) {
         if (stack.isEmpty()) return false;
         if (stack.isEdible()) return true;
         if (stack.is(Tags.Items.CROPS) || stack.is(Tags.Items.EGGS) || stack.is(Tags.Items.MUSHROOMS)) return true;

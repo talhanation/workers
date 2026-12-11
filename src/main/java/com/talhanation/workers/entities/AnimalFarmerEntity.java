@@ -115,6 +115,12 @@ public class AnimalFarmerEntity extends AbstractWorkerEntity{
         return super.wantsToKeep(itemStack);
     }
     public boolean wantsToPickUp(ItemStack itemStack) {
+        if(isPickup(itemStack)) return true;
+        return super.wantsToPickUp(itemStack);
+    }
+
+    /** What an animal farmer picks up in his pen (wool, the drops of the animals, ...), also used by the offline simulation. */
+    public static boolean isPickup(ItemStack itemStack) {
         ResourceLocation id = ForgeRegistries.ITEMS.getKey(itemStack.getItem());
         if(id == null) return false;
 
@@ -122,9 +128,7 @@ public class AnimalFarmerEntity extends AbstractWorkerEntity{
 
         if(itemStack.is(ItemTags.WOOL)) return true;
         //a lead that broke while bringing an animal
-        if(itemStack.is(Items.LEAD)) return true;
-
-        return super.wantsToPickUp(itemStack);
+        return itemStack.is(Items.LEAD);
     }
 
     @Override

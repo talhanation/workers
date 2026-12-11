@@ -29,7 +29,10 @@ public class SimulationStep {
     public final long ticks;
     public final double efficiency;
     public final RandomSource random;
-    private final Map<UUID, Optional<StockEntry>> storages = new HashMap<>();
+    /** Per worker: the storages he brings his things to, and the ones he takes from (these and his other ones). */
+    private final Map<UUID, List<StockEntry>> storages = new HashMap<>();
+    private final Map<UUID, List<StockEntry>> sources = new HashMap<>();
+    private final Map<UUID, List<StockEntry>> areaStorages = new HashMap<>();
 
     // for the log (SimulationLog): what this step stored, took, could not store and used of the tools
     public final Map<Item, Integer> logStored = new LinkedHashMap<>();
@@ -58,9 +61,122 @@ public class SimulationStep {
         return list;
     }
 
-    /** Ticks the worker has for this area in this step: a farmer with six fields has a sixth for each. */
+    /** {@link #workTicks} of the workers in this step, worked out once. */
+    private final Map<WorkerEntry, Double> granted = new HashMap<>();
+
+    /**
+     * Ticks the worker has for this area in this step: a farmer with six fields has a sixth for each (areas that
+     * are gone do not count), and what he had left over at his other areas.
+     */
     public double workTicks(WorkerEntry worker) {
-        return (double) ticks / Math.max(1, worker.areas.size());
+        return granted.computeIfAbsent(worker, w -> {
+            int areas = areaCount(w);
+            double spare = areas > 1 ? w.spare : 0D;
+            w.spare = 0D;
+            return (double) ticks / Math.max(1, areas) + spare;
+        });
+    }
+
+    private int areaCount(WorkerEntry worker) {
+        int count = 0;
+        for (UUID id : worker.areas) if (data.areas.containsKey(id)) count++;
+        return count;
+    }
+
+    /**
+     * Ticks the worker did not need here (nothing left to do, waiting for material): the next step of one of his
+     * other areas gets them, at most one step long. A worker with one area keeps nothing.
+     */
+    public void giveBack(WorkerEntry worker, double unused) {
+        if (unused <= 0D || areaCount(worker) <= 1) return;
+        worker.spare = Math.min(worker.spare + unused, (double) ticks);
+    }
+
+    public Crew crew(List<WorkerEntry> workers, double factor) {
+        return new Crew(workers, factor);
+    }
+
+    /**
+     * The workers of an area one after the other, each with his own time: a job is done by the one whose turn it
+     * is, with his tools, his items and his storage. Who has no time left hands over to the next.
+     */
+    public final class Crew {
+        private final List<WorkerEntry> members;
+        private final double[] left;
+        private final double factor;
+        private int current;
+
+        private Crew(List<WorkerEntry> members, double factor) {
+            this.members = members;
+            this.factor = factor;
+            this.left = new double[members.size()];
+            for (int i = 0; i < left.length; i++) left[i] = workTicks(members.get(i)) * factor;
+        }
+
+        public boolean isEmpty() {
+            return members.isEmpty();
+        }
+
+        /** Whose turn it is (the first with time left), null if nobody has time left. */
+        @Nullable
+        public WorkerEntry peek() {
+            for (int n = 0; n < left.length; n++) {
+                int i = (current + n) % left.length;
+                if (left[i] > 0D) return members.get(i);
+            }
+            return null;
+        }
+
+        /** The worker who does a job of so many ticks now, the time is his. Null if nobody has that much left. */
+        @Nullable
+        public WorkerEntry take(double cost) {
+            for (int n = 0; n < left.length; n++) {
+                int i = (current + n) % left.length;
+                if (left[i] < cost) continue;
+                left[i] -= cost;
+                current = i;
+                return members.get(i);
+            }
+            return null;
+        }
+
+        /** The job did not happen (no material): he gets the time back. */
+        public void refund(WorkerEntry worker, double cost) {
+            int i = members.indexOf(worker);
+            if (i >= 0) left[i] += cost;
+        }
+
+        public boolean hasTime(double cost) {
+            for (double time : left) if (time >= cost) return true;
+            return false;
+        }
+
+        /** Time of all of them that is left. */
+        public double left() {
+            double sum = 0D;
+            for (double time : left) sum += time;
+            return sum;
+        }
+
+        /** What they did not need goes to their other areas. */
+        public void giveBack() {
+            for (int i = 0; i < left.length; i++) {
+                SimulationStep.this.giveBack(members.get(i), left[i] / (factor <= 0D ? 1D : factor));
+                left[i] = 0D;
+            }
+        }
+    }
+
+    /**
+     * Mean random ticks one block got in this step, with the randomTickSpeed of every tick of it (it may have been
+     * changed in the meantime). Steps capped at the days after the last visit count only their share of the time.
+     */
+    public double randomTicksPerBlock() {
+        if (area.lastStepClock < 0D) return ticks * Growth.randomTicksPerTick(level); // older save: the rule of now
+        long span = server.overworld().getGameTime() - area.lastStep;
+        double delta = data.randomTickClock - area.lastStepClock;
+        if (span <= 0L || delta <= 0D) return 0D;
+        return delta * Math.min(1D, (double) ticks / span) / 4096D;
     }
 
     /** A value for the log line of this step, e.g. note("harvests", 12). */
@@ -81,17 +197,36 @@ public class SimulationStep {
 
     // ------------------------------------------------------------------ items
 
+    /** The storage he goes to first (the one he used last, else the nearest for his job), null if there is none. */
     @Nullable
     public StockEntry storage(WorkerEntry worker) {
-        return storages.computeIfAbsent(worker.id, id -> Optional.ofNullable(WorkersSimulation.findStorage(data, worker))).orElse(null);
+        List<StockEntry> list = storages(worker);
+        return list.isEmpty() ? null : list.get(0);
     }
 
-    /** Into the storage of the worker, the rest into his inventory. @return how many were stored */
+    /** The storages he brings his things to, in his order: when one is full he goes on to the next. */
+    public List<StockEntry> storages(WorkerEntry worker) {
+        return storages.computeIfAbsent(worker.id, id -> WorkersSimulation.findStorages(server, data, worker, false));
+    }
+
+    /** The storages he takes from: the ones for his job first, then the other ones of his owner or his team. */
+    public List<StockEntry> sources(WorkerEntry worker) {
+        return sources.computeIfAbsent(worker.id, id -> WorkersSimulation.findStorages(server, data, worker, true));
+    }
+
+    /** The storages around this area (kitchen, workshop) he may use for his job, nearest to it first. */
+    public List<StockEntry> areaStorages(WorkerEntry worker) {
+        return areaStorages.computeIfAbsent(worker.id, id -> WorkersSimulation.findStoragesAt(server, data, worker, area));
+    }
+
+    /** Into the storages of the worker one after the other, the rest into his inventory. @return how many were stored */
     public int store(WorkerEntry worker, ItemStack stack) {
         if (stack.isEmpty()) return 0;
         int stored = 0;
-        StockEntry storage = storage(worker);
-        if (storage != null) stored = storage.add(stack);
+        for (StockEntry storage : storages(worker)) {
+            if (stored >= stack.getCount()) break;
+            stored += storage.add(stack.copyWithCount(stack.getCount() - stored));
+        }
         if (stored < stack.getCount()) stored += addToWorker(worker, stack.copyWithCount(stack.getCount() - stored));
         if (stored > 0) logStored.merge(stack.getItem(), stored, Integer::sum);
         if (stored < stack.getCount()) logLost.merge(stack.getItem(), stack.getCount() - stored, Integer::sum);
@@ -138,8 +273,7 @@ public class SimulationStep {
     public int available(WorkerEntry worker, Item item) {
         int count = 0;
         for (ItemStack slot : worker.inventory) if (slot.is(item)) count += slot.getCount();
-        StockEntry storage = storage(worker);
-        if (storage != null) count += storage.count(item);
+        for (StockEntry storage : sources(worker)) count += storage.count(item);
         return count;
     }
 
@@ -154,8 +288,10 @@ public class SimulationStep {
             left -= shrink;
             worker.removed.merge(item, shrink, Integer::sum);
         }
-        StockEntry storage = storage(worker);
-        if (left > 0 && storage != null) left -= storage.take(item, left);
+        for (StockEntry storage : sources(worker)) {
+            if (left <= 0) break;
+            left -= storage.take(item, left);
+        }
         if (amount - left > 0) logTaken.merge(item, amount - left, Integer::sum);
         data.setDirty();
         return amount - left;
@@ -165,9 +301,8 @@ public class SimulationStep {
     @Nullable
     public Item findAvailable(WorkerEntry worker, Predicate<ItemStack> predicate) {
         for (ItemStack slot : worker.inventory) if (!slot.isEmpty() && predicate.test(slot)) return slot.getItem();
-        StockEntry storage = storage(worker);
-        if (storage != null) {
-            for (Item item : storage.allItems()) if (predicate.test(new ItemStack(item))) return item;
+        for (StockEntry storage : sources(worker)) {
+            for (Item item : storage.allItems()) if (storage.count(item) > 0 && predicate.test(new ItemStack(item))) return item;
         }
         return null;
     }
@@ -183,6 +318,40 @@ public class SimulationStep {
     }
 
     /**
+     * The tool the worker would use; without one a spare from his storages, like GetNeededItemsFromStorage would
+     * fetch it. Null if there is none anywhere.
+     */
+    @Nullable
+    public ItemStack toolOrFetch(WorkerEntry worker, Predicate<ItemStack> isTool) {
+        ItemStack tool = tool(worker, isTool);
+        if (tool != null) return tool;
+        StockEntry storage = null;
+        Item spare = null;
+        for (StockEntry source : sources(worker)) {
+            for (Item item : source.allItems()) {
+                if (source.count(item) > 0 && isTool.test(new ItemStack(item))) {
+                    storage = source;
+                    spare = item;
+                    break;
+                }
+            }
+            if (spare != null) break;
+        }
+        if (spare == null || storage.take(spare, 1) <= 0) return null;
+        logTaken.merge(spare, 1, Integer::sum);
+        if (addToWorker(worker, new ItemStack(spare)) > 0) return tool(worker, isTool);
+        // his bag is full (what he caught or harvested): the tool goes into his empty hand, like he takes it to work
+        if (worker.mainHand.isEmpty() && worker.handAdded.isEmpty()) {
+            worker.mainHand = new ItemStack(spare);
+            worker.handAdded = worker.mainHand.copy();
+            data.setDirty();
+            return worker.mainHand;
+        }
+        storage.add(new ItemStack(spare)); // no room for it: it stays in the storage
+        return null;
+    }
+
+    /**
      * Uses the tool of the worker that often (one damage each, Unbreaking counts). A broken tool is replaced from
      * his inventory or his storage, like he would fetch one.
      * @return how often the tool could be used, less than asked when he ran out of tools
@@ -190,22 +359,8 @@ public class SimulationStep {
     public int useTool(WorkerEntry worker, Predicate<ItemStack> isTool, int uses) {
         int done = 0;
         while (done < uses) {
-            ItemStack tool = tool(worker, isTool);
-            if (tool == null) {
-                // a spare from the storage, like GetNeededItemsFromStorage would fetch it
-                StockEntry storage = storage(worker);
-                Item spare = null;
-                if (storage != null) {
-                    for (Item item : storage.allItems()) if (isTool.test(new ItemStack(item))) { spare = item; break; }
-                }
-                if (spare == null || storage.take(spare, 1) <= 0) break;
-                logTaken.merge(spare, 1, Integer::sum);
-                if (addToWorker(worker, new ItemStack(spare)) <= 0) {
-                    storage.add(new ItemStack(spare)); // no room for it: it stays in the storage
-                    break;
-                }
-                continue;
-            }
+            ItemStack tool = toolOrFetch(worker, isTool);
+            if (tool == null) break;
             if (!tool.isDamageableItem()) return uses;
 
             Item item = tool.getItem();
@@ -236,6 +391,10 @@ public class SimulationStep {
     }
 
     private static boolean cancelAdded(WorkerEntry worker, Item item) {
+        if (!worker.handAdded.isEmpty() && worker.handAdded.is(item)) {
+            worker.handAdded = ItemStack.EMPTY;
+            return true;
+        }
         for (Iterator<ItemStack> iterator = worker.added.iterator(); iterator.hasNext(); ) {
             ItemStack stack = iterator.next();
             if (!stack.is(item)) continue;

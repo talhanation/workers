@@ -494,18 +494,23 @@ public class LumberjackWorkGoal extends Goal {
                 return blockPos != null;
             }
 
-            BlockState state = lumberjack.getCommandSenderWorld().getBlockState(blockPos);
-            if(!state.isAir()){
+            // taken meanwhile (grass and the like does not count, he clears it): the next spot, checked next tick
+            if(!LumberArea.isFree(lumberjack.getCommandSenderWorld(), blockPos)){
                 if(!positions.isEmpty()){
                     blockPos = positions.pop();
+                    return true;
                 }
-                else{
-                    this.blockPos = null;
-                    return false;
-                }
+                this.blockPos = null;
+                return false;
             }
 
             if(this.moveToPosition(blockPos, 60)) return true;
+
+            // grass, flowers and the like on the spot: away first
+            if(!LumberArea.clearForSapling(lumberjack.getCommandSenderWorld(), blockPos, true)){
+                this.blockPos = null;
+                return true;
+            }
 
             if (WorkersMain.isDynamicTreesInstalled && DynamicTrees.isDynamicTreesSeed(saplingFromInv)) {
                 if (DynamicTrees.plantSeed(lumberjack.getCommandSenderWorld(), blockPos, saplingFromInv)) {

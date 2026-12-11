@@ -410,6 +410,7 @@
   "gui.workers.template_guide.need.upgrade": "Built over the level before, on the same place: keep its blocks, add to them",
   "gui.workers.governor.step.road": "Road (3x3)",
   "gui.workers.governor.reason.wall_off": "No wall",
+  "gui.workers.governor.reason.wall_retry": "No place for the next wall pieces yet, tried again in a few days",
   "gui.workers.governor.reason.wall_building": "Under construction: %s",
   "gui.workers.governor.reason.wall_later": "After the other buildings: %s",
   "gui.workers.governor.wall_style": "Wall:",

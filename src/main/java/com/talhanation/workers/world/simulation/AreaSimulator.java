@@ -48,6 +48,19 @@ public interface AreaSimulator {
         return 1200;
     }
 
+    /** True if the area goes on without a worker (plants grow), the step then runs with no workers. */
+    default boolean worksWithoutWorkers() {
+        return false;
+    }
+
+    /**
+     * True if the pending changes go into the world every tick as soon as the area is loaded, also while no player
+     * is near yet (it is not ticking then), a part per tick: for changes that take many ticks (Dynamic Trees).
+     */
+    default boolean applyEarly(CompoundTag pending) {
+        return false;
+    }
+
     /** False while the area is not ready to be read or changed (e.g. just loaded). */
     default boolean ready(AbstractWorkAreaEntity area) {
         return true;

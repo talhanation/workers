@@ -75,7 +75,10 @@ public final class RoadPlanner {
         TemplateInfo template = GovernorProduction.chooseTemplate(inv.level, ctx, md, inv, BuildingType.ROAD, false);
         if (template == null) return state(status, GovernorProduction.STATE_IMPOSSIBLE, GovernorProduction.noTemplateReason(md, BuildingType.ROAD.getKey()), "");
         BlockPos center = VillageLayout.center(ctx, inv);
-        CompoundTag roads = replan || !md.contains("roads") ? plan(inv, md, center) : md.getCompound("roads");
+        // a tile that could not be built after all (built over, too steep): planned again, the way goes around it
+        boolean dirty = md.getBoolean(ROADS_DIRTY);
+        md.remove(ROADS_DIRTY);
+        CompoundTag roads = replan || dirty || !md.contains("roads") ? plan(inv, md, center, builds) : md.getCompound("roads");
         int built = 0;
         int open = 0;
         for (String key : roads.getAllKeys()) {
@@ -105,10 +108,13 @@ public final class RoadPlanner {
         // the tile nearest to the center first, so the roads grow outwards
         planned.sort(Comparator.comparingDouble(t -> sqr(middle(t[0]) - center.getX()) + sqr(middle(t[1]) - center.getZ())));
 
+        Blockers blockers = new Blockers(md, inv, builds);
         for (long[] first : planned) {
-            Integer firstY = buildY(inv.level, roads, md, first);
+            // something was built there since the planning (a house, the wall, a field): no road on it or through it
+            Integer firstY = blockers.blocks(first) ? null : buildY(inv.level, roads, md, first, blockers.paved(first));
             if (firstY == null) {
                 roads.putInt(key(first), SKIPPED);
+                md.putBoolean(ROADS_DIRTY, true);
                 continue;
             }
             // extend along x or z with planned tiles of the same height: a segment is built flat
@@ -122,7 +128,8 @@ public final class RoadPlanner {
                     if (roads.getInt(key(t)) != PLANNED || !roads.contains(key(t))) break;
                     // one segment lies on one line: a tile shifted otherwise starts its own
                     if (shift(t) != shift(first)) break;
-                    Integer y = buildY(inv.level, roads, md, t);
+                    if (blockers.blocks(t)) break;
+                    Integer y = buildY(inv.level, roads, md, t, blockers.paved(t));
                     if (y == null || y.intValue() != firstY.intValue()) break;
                     run.add(t);
                 }
@@ -204,7 +211,7 @@ public final class RoadPlanner {
      * The network: built tiles, the roads that were there, the branches of the layout, and the ways from the
      * work areas to it. Known tiles keep their state, planned tiles that are on no way any more are dropped.
      */
-    private static CompoundTag plan(ClaimInventory inv, CompoundTag md, BlockPos center) {
+    private static CompoundTag plan(ClaimInventory inv, CompoundTag md, BlockPos center, CompoundTag builds) {
         CompoundTag old = md.getCompound("roads");
         CompoundTag roads = new CompoundTag();
         // where the player took a way away (or is taking it away) the Governor plans none, until he draws one there
@@ -231,6 +238,14 @@ public final class RoadPlanner {
         // the ways the player drew: they stay until he takes them away
         for (String key : md.getCompound("playerRoads").getAllKeys()) {
             if (!roads.contains(key) && inClaim(inv, parse(key))) roads.putInt(key, keep(old, key));
+        }
+        // what can not be built is no road of the network: no plot goes beside it and the ways go around it
+        Blockers blockers = new Blockers(md, inv, builds);
+        CompoundTag playerRoads = md.getCompound("playerRoads");
+        for (String key : new ArrayList<>(roads.getAllKeys())) {
+            if (roads.getInt(key) != PLANNED || playerRoads.contains(key)) continue;
+            long[] tile = withShift(md, parse(key));
+            if (blockers.blocks(tile) || buildY(inv.level, roads, md, tile, blockers.paved(tile)) == null) roads.putInt(key, SKIPPED);
         }
         md.put("roads", roads);
 
@@ -281,8 +296,123 @@ public final class RoadPlanner {
                 occupancy.network.add(key);
             }
         }
+        connectParts(tiles, occupancy, roads, old, center);
         md.put("roads", roads);
         return roads;
+    }
+
+    /**
+     * The network in one piece: a part cut off from the rest (a tile in between could not be built, a branch that
+     * ends nowhere) gets a way to the part at the center. A planned part without any way to it is not built.
+     */
+    private static void connectParts(VillageLayout.Tiles tiles, VillageLayout.Occupancy occupancy, CompoundTag roads,
+                                     CompoundTag old, BlockPos center) {
+        List<Set<String>> parts = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String key : roads.getAllKeys()) {
+            if (roads.getInt(key) == SKIPPED || !seen.add(key)) continue;
+            Set<String> part = new HashSet<>();
+            ArrayDeque<String> open = new ArrayDeque<>();
+            open.add(key);
+            part.add(key);
+            while (!open.isEmpty()) {
+                long[] t = parse(open.poll());
+                for (Direction dir : Direction.Plane.HORIZONTAL) {
+                    String n = key(new long[]{t[0] + dir.getStepX(), t[1] + dir.getStepZ()});
+                    if (!roads.contains(n) || roads.getInt(n) == SKIPPED || !seen.add(n)) continue;
+                    part.add(n);
+                    open.add(n);
+                }
+            }
+            parts.add(part);
+        }
+        if (parts.size() < 2) return;
+        // the main part: the one nearest to the center
+        Set<String> main = null;
+        double best = Double.MAX_VALUE;
+        for (Set<String> part : parts) {
+            for (String key : part) {
+                long[] t = parse(key);
+                double d = sqr(middle(t[0]) - center.getX()) + sqr(middle(t[1]) - center.getZ());
+                if (d < best) {
+                    best = d;
+                    main = part;
+                }
+            }
+        }
+        parts.remove(main);
+        parts.sort(Comparator.comparingInt((Set<String> p) -> -p.size()));
+        for (Set<String> part : parts) {
+            if (roads.size() >= MAX_TILES) break;
+            List<long[]> sources = new ArrayList<>();
+            for (String key : part) sources.add(parse(key));
+            List<long[]> way = VillageLayout.search(tiles, sources, null, main, MAX_CONNECT);
+            if (way != null) {
+                for (long[] tile : way) {
+                    String key = key(tile);
+                    if (!roads.contains(key) || roads.getInt(key) == SKIPPED) roads.putInt(key, keep(old, key));
+                    occupancy.network.add(key);
+                    main.add(key);
+                }
+                main.addAll(part);
+                continue;
+            }
+            // no way to the rest: a road that leads nowhere is not built (what is built already stays)
+            for (String key : part) {
+                if (roads.getInt(key) == PLANNED) {
+                    roads.putInt(key, SKIPPED);
+                    occupancy.network.remove(key);
+                }
+            }
+        }
+    }
+
+    /** Blocks along the border kept free of roads: the wall pieces are 4 deep. */
+    private static final int WALL_STRIP = 4;
+
+    /** md: the roads are planned again with the next call, a tile could not be built. */
+    private static final String ROADS_DIRTY = "roadsDirty";
+
+    /**
+     * What a road must not be built on: buildings found by the scan, walls, fields and village houses, work and
+     * build areas (not the road's own), the plots of the layout and the wall strip along the border. Paving
+     * (cobblestone, stone bricks...) counts as ground only where the scan found a road or the player drew one:
+     * else it is the roof or the floor of a building.
+     */
+    static final class Blockers {
+        private final List<int[]> boxes = new ArrayList<>();
+        private final Set<String> paved = new HashSet<>();
+        private final ClaimInventory inv;
+
+        Blockers(CompoundTag md, ClaimInventory inv, CompoundTag builds) {
+            this.inv = inv;
+            boxes.addAll(ClaimScan.obstacles(md));
+            for (AbstractWorkAreaEntity area : inv.areas) {
+                CompoundTag build = builds.getCompound(area.getUUID().toString());
+                if (build.getString("type").equals("road")) continue;
+                boxes.add(area.getFootprint());
+            }
+            ListTag plots = md.getCompound("layout").getList("plots", Tag.TAG_COMPOUND);
+            for (int i = 0; i < plots.size(); i++) boxes.add(VillageLayout.rect(plots.getCompound(i)));
+            paved.addAll(ClaimScan.roadTiles(md).keySet());
+            paved.addAll(VillageLayout.adoptedRoads(md).keySet());
+            paved.addAll(md.getCompound("playerRoads").getAllKeys());
+        }
+
+        boolean blocks(long[] tile) {
+            if (paved.contains(key(tile))) return false;
+            int[] b = box(tile);
+            // the strip of the wall along the border
+            if (!VillageLayout.insideClaim(inv, b[0] - WALL_STRIP, b[1] - WALL_STRIP, b[2] + WALL_STRIP, b[3] + WALL_STRIP)) return true;
+            for (int[] o : boxes) {
+                if (b[0] <= o[2] && b[2] >= o[0] && b[1] <= o[3] && b[3] >= o[1]) return true;
+            }
+            return false;
+        }
+
+        boolean paved(long[] tile) {
+            return paved.contains(key(tile));
+        }
     }
 
     /** Passable tiles just inside a gate ("chunkLong:side"): where the way to it starts (behind the gate strip). */
@@ -347,8 +477,8 @@ public final class RoadPlanner {
      * Null if the tile can not be built, see {@link #ground}.
      */
     @Nullable
-    private static Integer buildY(ServerLevel level, CompoundTag roads, CompoundTag md, long[] tile) {
-        Integer y = ground(level, tile);
+    private static Integer buildY(ServerLevel level, CompoundTag roads, CompoundTag md, long[] tile, boolean paved) {
+        Integer y = ground(level, tile, paved);
         if (y == null) return null;
         int lowest = Integer.MAX_VALUE;
         for (Direction dir : Direction.Plane.HORIZONTAL) {
@@ -375,6 +505,15 @@ public final class RoadPlanner {
 
     @Nullable
     private static Integer ground(ServerLevel level, long[] tile) {
+        return ground(level, tile, true);
+    }
+
+    /**
+     * @param paved paving counts as ground (a road found or drawn there); else only natural ground does, a tile on
+     *              cobblestone or stone bricks is on a building (its roof, its floor, the wall)
+     */
+    @Nullable
+    static Integer ground(ServerLevel level, long[] tile, boolean paved) {
         int minX = minX(tile);
         int minZ = minZ(tile);
         List<Integer> heights = new ArrayList<>();
@@ -393,7 +532,7 @@ public final class RoadPlanner {
                     y--;
                     state = level.getBlockState(pos.set(x, y, z));
                 }
-                if (!SiteFinder.isNaturalGround(state) && !ClaimScan.isRoadSurface(state)) return null;
+                if (!SiteFinder.isNaturalGround(state) && !(ClaimScan.isPath(state) || paved && ClaimScan.isRoadSurface(state))) return null;
                 if (!SiteFinder.isFreeAbove(level.getBlockState(pos.set(x, y + 1, z)))) return null;
                 heights.add(y);
             }
