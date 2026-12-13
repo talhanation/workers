@@ -472,8 +472,13 @@ public abstract class AbstractWorkerEntity extends AbstractChunkLoaderEntity {
     }
 
     public void tick() {
-        // no player near: nothing grows here (random ticks), the simulation works for him as if he were unloaded
-        if(!this.getCommandSenderWorld().isClientSide() && this.isUnattended()) return;
+        // no player near: nothing grows here (random ticks), the simulation works for him as if he were unloaded.
+        // His old chunk tickets (from before the simulation) are given back first: they kept his chunks loaded
+        // without a player, so he stayed unattended and never reached the release in super.tick()
+        if(!this.getCommandSenderWorld().isClientSide() && this.isUnattended()) {
+            if(!this.shouldLoadChunk()) this.releaseChunkLoading();
+            return;
+        }
         super.tick();
         if(this.getCommandSenderWorld().isClientSide()) return;
         // not working now (night, follow, hold ...): when the work starts again he takes the nearest work area
