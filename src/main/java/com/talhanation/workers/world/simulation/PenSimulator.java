@@ -265,11 +265,13 @@ public class PenSimulator implements AreaSimulator {
                 }
             }
 
-            // slaughter the adults above the maximum, with his axe
+            // slaughter the adults above the maximum (babies do not count), with his axe
             if (state.getBoolean("Slaughter")) {
                 List<CompoundTag> adults = adults(animals);
                 int kill = adults.size() - state.getInt("Max");
                 Collections.shuffle(adults, new Random(random.nextLong()));
+                // first the ones that were harvested already (sheared sheep), like online
+                adults.sort(Comparator.comparing((CompoundTag animal) -> !animal.getBoolean("Sheared")));
                 for (int k = 0; k < kill; k++) {
                     WorkerEntry farmer = crew.take(ACTION_TICKS);
                     if (farmer == null) break;

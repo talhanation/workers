@@ -114,6 +114,9 @@ public class AnimalFarmerWorkGoal extends Goal {
         if(this.isAnimalLeftBehind()) this.animalFarmerEntity.getNavigation().stop();
         if(this.animalFarmerEntity.tickCount % 20 != 0) return;
 
+        //feed only in hand while breeding in the pen: on the way the animals would follow him out of the pen
+        if(state != State.PREPARE_BREED && state != State.BREED) this.putAwayTemptItem();
+
         // the pen was moved, rotated or resized: he walks to the new one, led animals come along
         if(state != State.SELECT_WORK_AREA && this.animalFarmerEntity.currentAnimalPen != null && this.animalFarmerEntity.currentAnimalPen.getAreaChanges() != seenAreaChanges){
             this.seenAreaChanges = this.animalFarmerEntity.currentAnimalPen.getAreaChanges();
@@ -214,6 +217,10 @@ public class AnimalFarmerWorkGoal extends Goal {
 
                 amountToBreed = stackOfAnimals.size();
                 amountToBreed -= amountToBreed % 2;
+                if(amountToBreed <= 0){
+                    setState(State.PREPARE_SPECIAL_TASK);
+                    return;
+                }
 
                 Item breedItem = animalType.getBreedItem();
                 animalFarmerEntity.switchMainHandItem(itemStack -> itemStack.is(breedItem));
@@ -277,6 +284,7 @@ public class AnimalFarmerWorkGoal extends Goal {
                 this.animalFarmerEntity.currentAnimalPen.scanAnimalSlaughter();
                 this.stackOfAnimals = animalFarmerEntity.currentAnimalPen.animalsToSlaughter;
 
+                //Max. Animals counts the adults, babies are left out
                 int max = animalFarmerEntity.currentAnimalPen.getMaxAnimals();
                 int size = stackOfAnimals.size();
 
@@ -286,6 +294,12 @@ public class AnimalFarmerWorkGoal extends Goal {
                 }
 
                 amountToSlaughter = size - max;
+
+                //first the ones that were harvested already (sheared sheep), the others keep their wool for later
+                List<Animal> order = new ArrayList<>(stackOfAnimals);
+                order.sort(Comparator.comparing(this::isHarvested));
+                stackOfAnimals.clear();
+                stackOfAnimals.addAll(order);
 
                 animalFarmerEntity.switchMainHandItem(itemStack -> itemStack.getItem() instanceof AxeItem);
 
@@ -490,7 +504,13 @@ public class AnimalFarmerWorkGoal extends Goal {
         ignoredAnimals.put(animal.getUUID(), animalFarmerEntity.getCommandSenderWorld().getGameTime());
     }
 
+    /** Nothing left to harvest from it now: a sheared sheep. The last of the stack is slaughtered first. */
+    private boolean isHarvested(Animal animal) {
+        return animal instanceof Sheep sheep && sheep.isSheared();
+    }
+
     private boolean breed() {
+        if(amountToBreed <= 0) return false;
         if(this.animal == null) {
             if(!stackOfAnimals.isEmpty()) animal = stackOfAnimals.pop();
             else return false;
@@ -537,11 +557,11 @@ public class AnimalFarmerWorkGoal extends Goal {
 
             this.neededItems.add(new NeededItem(stack -> stack.is(specialItem),  chicken ? 32 : 1, !chicken, this.animalFarmerEntity.currentAnimalPen.getUUID()));
             this.animal = null;
-            setState(State.DONE);
+            //without shears, buckets or eggs he still slaughters the ones too many
+            setState(State.PREPARE_SLAUGHTER);
             return true;
         }
         if(animalType == AnimalPenArea.AnimalTypes.CHICKEN){
-
             return throwEggs();
         }
 
@@ -575,10 +595,7 @@ public class AnimalFarmerWorkGoal extends Goal {
             return false;
         }
 
-        int max = animalFarmerEntity.currentAnimalPen.getMaxAnimals();
-        int size = stackOfAnimals.size();
-
-        if(max >= size || amountToSlaughter == 0){
+        if(amountToSlaughter <= 0){
             setState(State.DONE);
             return false;
         }
@@ -673,6 +690,11 @@ public class AnimalFarmerWorkGoal extends Goal {
         animalFarmerEntity.switchMainHandItem(ItemStack::isEmpty);
         if(isTemptItem(animalFarmerEntity.getMainHandItem())){
             animalFarmerEntity.switchMainHandItem(stack -> !isTemptItem(stack));
+        }
+        //every slot holds feed: into the free offhand, the animals only follow the main hand
+        if(isTemptItem(animalFarmerEntity.getMainHandItem()) && animalFarmerEntity.getOffhandItem().isEmpty()){
+            animalFarmerEntity.setItemInHand(InteractionHand.OFF_HAND, animalFarmerEntity.getMainHandItem());
+            animalFarmerEntity.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
         }
     }
 
@@ -780,4 +802,4 @@ public class AnimalFarmerWorkGoal extends Goal {
         ERROR;
 
     }
-}
+}
